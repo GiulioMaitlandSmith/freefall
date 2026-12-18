@@ -100,6 +100,14 @@ def test_with_nothing_on_this_computer_the_app_is_told_it_may_use_its_own(monkey
     assert err["code"] == "audio" and err["speech_fallback"] is True
 
 
+def test_speech_off_says_why(monkeypatch):
+    _route(monkeypatch, _Raises(SpeechOff()), downloaded=None)
+    _, why = _listen(Config(provider="openrouter:x/y", stt="off"), monkeypatch)
+    assert why.startswith("No OpenAI key is saved")
+    _, why = _listen(Config(provider="ollama:llama3", stt="off"), monkeypatch)
+    assert why.startswith("Your model runs on this computer")
+
+
 def test_a_failing_downloaded_model_reports_the_configured_error(monkeypatch):
     _route(monkeypatch, _Raises(MissingSTTKey("openai:gpt-4o-mini-transcribe")), _Raises(RuntimeError("onnx")))
     err, _ = _listen(Config(stt="openai:gpt-4o-mini-transcribe"), monkeypatch)

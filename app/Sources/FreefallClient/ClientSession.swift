@@ -542,7 +542,8 @@ public final class ClientSession {
     let talk = TalkAudio()
     /// The kept recording (tests).
     var talkPCM: Data { talk.copy }
-    var saidOnDeviceNotice = false
+    /// Set once the on-device notice was logged: once per install.
+    static let onDeviceNoticeKey = "freefall.onDeviceNoticeShown"
 
     /// The brain could not transcribe this recording (`speech_fallback`):
     /// Apple's on-device speech tries the copy kept on this Mac. The text goes
@@ -558,21 +559,22 @@ public final class ClientSession {
             text = try? await recognizer.transcribe(pcm, locale: locale)
         }
         let heard = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        await MainActor.run { self.finishOnDevice(heard, after: e) }
+        await MainActor.run { self.finishOnDevice(heard, after: e, triedOnDevice: choice == .appleOnDevice) }
     }
 
-    func finishOnDevice(_ text: String, after e: ErrorEvent) {
+    func finishOnDevice(_ text: String, after e: ErrorEvent, triedOnDevice: Bool = false) {
         guard !text.isEmpty else {
-            overlay?.model.showError(CompanionNotice.error(code: e.code, message: e.message).short)
+            // Apple's speech ran and heard nothing: nothing to set up, just try again.
+            overlay?.model.showError(triedOnDevice ? "No speech heard. Try again."
+                : CompanionNotice.error(code: e.code, message: e.message).short)
             events.error(e)
             return
         }
         events.log("push to talk: transcribed with Apple's on-device speech (\(e.message))")
-        if saidOnDeviceNotice {
-            overlay?.model.transcript(text)
-        } else {
-            saidOnDeviceNotice = true
-            overlay?.model.say(SpeechFallback.notice)
+        overlay?.model.transcript(text)
+        if !UserDefaults.standard.bool(forKey: Self.onDeviceNoticeKey) {
+            UserDefaults.standard.set(true, forKey: Self.onDeviceNoticeKey)
+            events.log(SpeechFallback.notice)
         }
         resumeInput()
         send(EventType.inputTextAppend, InputTextAppend(text: text, spoken: true))

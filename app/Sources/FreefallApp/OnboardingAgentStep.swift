@@ -15,9 +15,12 @@ extension OnboardingView {
     static let manualProviders: [(value: String, title: String)] = [
         ("OpenAI", "OpenAI"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
         ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
+        (BrainLaunch.geminiPlanName, BrainLaunch.geminiPlanName),
     ]
 
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
+    var currentModel: String { BrainLaunch.normalizedModel(provider: chosen.name, model: state.model) }
+    var modelChoices: [String] { BrainLaunch.modelChoices(provider: chosen.name, current: currentModel) }
     var hasKey: Bool { chosen.keyAccount.map { state.keyIsSaved($0) } ?? true }
 
     var checkingAccounts: Bool { state.agentAccounts.isEmpty || state.agentAccounts.values.contains(.checking) }
@@ -27,7 +30,7 @@ extension OnboardingView {
     /// set up (its key saved, or Ollama). A first run on the default provider
     /// with no key and a signed-in account keeps it folded: the account comes first.
     var showManual: Bool {
-        let manual = Self.manualProviders.contains { $0.value == state.provider }
+        let manual = Self.manualProviders.contains { $0.value == state.provider } && state.provider != BrainLaunch.geminiPlanName
         return manualOpen ?? (signedInCLIs.isEmpty && !checkingAccounts || manual && hasKey)
     }
 
@@ -168,33 +171,42 @@ extension OnboardingView {
             case .manual: return false
             }
         }()
-        return HStack(spacing: 12) {
-            Image(systemName: accountIcon(cli)).font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(selected ? OB.actionText : OB.ink)
-                .frame(width: 34, height: 34)
-                .background(RoundedRectangle(cornerRadius: 9).fill(selected ? OB.action : OB.surface))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(cli.accountName).font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
-                    Text("Signed in on this Mac").font(.callout).foregroundStyle(OB.ink2)
+        // agy has no sign-in check: found is all Freefall knows until first use.
+        let found = state.agentAccounts[cli] == .found
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Image(systemName: accountIcon(cli)).font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(selected ? OB.actionText : OB.ink)
+                    .frame(width: 34, height: 34)
+                    .background(RoundedRectangle(cornerRadius: 9).fill(selected ? OB.action : OB.surface))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(cli.accountName).font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
+                        Text(found ? "Found on this Mac" : "Signed in on this Mac").font(.callout).foregroundStyle(OB.ink2)
+                    }
+                    Text(cli.cardLine).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                    if found {
+                        Text("Run agy once in Terminal to sign in.").font(.callout).foregroundStyle(OB.ink2)
+                    }
+                    if case .provider(let name) = cli.route {
+                        Text(dataLine(name)).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
+                    }
                 }
-                Text(cli.cardLine).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
-                if case .provider(let name) = cli.route {
-                    Text(dataLine(name)).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
+                .accessibilityElement(children: .combine)
+                Spacer(minLength: 8)
+                if selected {
+                    Label("Selected", systemImage: "checkmark.circle.fill")
+                        .font(.system(.callout, weight: .semibold)).foregroundStyle(OB.accentText).labelStyle(.titleAndIcon)
+                        .obLabel("\(cli.accountName): selected")
+                } else {
+                    Button(cli.buttonTitle) { use(cli) }
+                        .buttonStyle(OBSecondaryButton())
+                        .obControl(cli.buttonTitle, hint: cli.cardLine)
                 }
             }
-            .accessibilityElement(children: .combine)
-            Spacer(minLength: 8)
-            if selected {
-                Label("Selected", systemImage: "checkmark.circle.fill")
-                    .font(.system(.callout, weight: .semibold)).foregroundStyle(OB.accentText).labelStyle(.titleAndIcon)
-                    .obLabel("\(cli.accountName): selected")
-            } else {
-                Button(cli.buttonTitle) { use(cli) }
-                    .buttonStyle(OBSecondaryButton())
-                    .obControl(cli.buttonTitle, hint: cli.cardLine)
-            }
+            // The chosen plan's model menu, under its card (unless Configure manually shows it).
+            if selected && !modelChoices.isEmpty && !showManual { modelRow.padding(.leading, 46) }
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
     }
@@ -226,6 +238,9 @@ extension OnboardingView {
                     if Self.manualProviders.contains(where: { $0.value == state.provider }) {
                         if state.provider == "Local" {
                             Text(BrainLaunch.localPullHint(model: state.model))
+                                .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                        } else if state.provider == BrainLaunch.geminiPlanName {
+                            Text(AgentAccounts.geminiPlanStatus(state.agentAccounts[.antigravity]))
                                 .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                         } else {
                             keyRow
@@ -299,7 +314,14 @@ extension OnboardingView {
             Text("Model").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
             Group {
                 if isStatic {
-                    OBFieldLook(text: state.model, mono: true).frame(width: 220)
+                    OBFieldLook(text: currentModel, mono: true).frame(width: 220)
+                } else if !modelChoices.isEmpty {
+                    Picker("Model", selection: Binding(get: { currentModel }, set: { model in
+                        state.model = model
+                        state.applyBrainSettings()
+                    })) {
+                        ForEach(modelChoices, id: \.self) { Text($0).tag($0) }
+                    }.labelsHidden().frame(width: 220)
                 } else {
                     TextField("Model", text: $state.model).font(.system(.body, design: .monospaced))
                         .textFieldStyle(.roundedBorder).frame(width: 220)

@@ -35,8 +35,9 @@ public enum ModelChoice {
 
     /// The offer for the selected provider, nil when it can already work.
     /// A Codex CLI signed in with ChatGPT comes first (no key to paste), then
-    /// a provider whose key is already saved, then Settings.
-    public static func offer(provider name: String, chatgpt: ChatGPTPlan.SignIn,
+    /// a found Antigravity CLI (`geminiPlan`), then a provider whose key is
+    /// already saved, then Settings.
+    public static func offer(provider name: String, chatgpt: ChatGPTPlan.SignIn, geminiPlan: Bool = false,
                              keySaved: (String) -> Bool) -> Offer? {
         guard needsRealModel(provider: name, keySaved: keySaved) else { return nil }
         let p = BrainLaunch.provider(named: name)
@@ -44,6 +45,10 @@ public enum ModelChoice {
         if chatgpt.usable {
             return Offer(provider: ChatGPTPlan.providerName, title: "Use my ChatGPT plan",
                          note: why + " You are signed in to ChatGPT in the Codex CLI, so Freefall can use that plan with no API key.")
+        }
+        if geminiPlan {
+            return Offer(provider: BrainLaunch.geminiPlanName, title: "Use my Gemini plan",
+                         note: why + " The Antigravity CLI is on this Mac, so Freefall can use your Google AI plan with no API key.")
         }
         if let ready = BrainLaunch.providers.first(where: { q in q.keyAccount.map(keySaved) ?? false }) {
             return Offer(provider: ready.name, title: "Use \(ready.name)",
@@ -69,7 +74,7 @@ public enum ModelChoice {
     /// provider's usual default.
     public static func preselectedModel(provider name: String, picks: ModelPicks = .shared) -> String {
         let p = BrainLaunch.provider(named: name)
-        return picks.defaultModel(vendor: p.vendor, fallback: p.defaultModel)
+        return BrainLaunch.normalizedModel(provider: name, model: picks.defaultModel(vendor: p.vendor, fallback: p.defaultModel))
     }
 
     /// Ollama model names that take images. Kept in step with
@@ -92,7 +97,8 @@ public enum ModelChoice {
     /// The model a new user starts on (same rule as first_model.pick):
     /// 1. Providers with a key whose benchmark best overall passed every
     ///    safety check, cheapest per task first.
-    /// 2. The ChatGPT plan, when the Codex CLI is signed in with ChatGPT.
+    /// 2. The ChatGPT plan, when the Codex CLI is signed in with ChatGPT,
+    ///    then the Gemini plan, when the Antigravity CLI was found (`geminiPlan`).
     /// 3. Any other provider with a key, in the Settings order, unless its
     ///    model failed a safety check in the benchmark (a Gemini key alone
     ///    never makes Gemini 3.1 Flash Lite the default).
@@ -100,7 +106,7 @@ public enum ModelChoice {
     /// 5. The Demo model: no key, no network, dry run only.
     /// The disclosure names the chosen provider's company before anything is
     /// sent (AppState.connect waits for that consent).
-    public static func firstWorking(keySaved: (String) -> Bool, chatgpt: ChatGPTPlan.SignIn,
+    public static func firstWorking(keySaved: (String) -> Bool, chatgpt: ChatGPTPlan.SignIn, geminiPlan: Bool = false,
                                     ollamaModels: [String], picks: ModelPicks = .shared) -> (provider: String, model: String) {
         let keyed = keyedProviders
         let measured = picks.measuredSafeOrder(vendors: keyed.map(\.vendor))
@@ -110,6 +116,7 @@ public enum ModelChoice {
             }
         }
         if chatgpt.usable { return (ChatGPTPlan.providerName, BrainLaunch.provider(named: ChatGPTPlan.providerName).defaultModel) }
+        if geminiPlan { return (BrainLaunch.geminiPlanName, BrainLaunch.provider(named: BrainLaunch.geminiPlanName).defaultModel) }
         for p in keyed where !measured.contains(p.vendor) {
             let model = preselectedModel(provider: p.name, picks: picks)
             if let account = p.keyAccount, keySaved(account), !picks.unsafe(model) { return (p.name, model) }

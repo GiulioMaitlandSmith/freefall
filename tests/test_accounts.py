@@ -64,12 +64,14 @@ def test_every_status_command(home, monkeypatch):
         "claude",
         '[ "$1 $2" = "auth status" ] || exit 9; echo \'note\'; echo \'{"loggedIn": true, "subscriptionType": "max"}\'',
     )
-    fake(home, "agy", '[ "$1 $2" = "login --status" ] && exit 0; exit 1')
+    fake(home, "agy", f"touch {home / 'agy-ran'}; exit 1")  # agy has no status command: never run
     found = detect(home)
-    assert found == {"codex": accounts.API_KEY_ONLY, "claude": accounts.SIGNED_IN, "antigravity": accounts.SIGNED_IN}
+    assert found == {"codex": accounts.API_KEY_ONLY, "claude": accounts.SIGNED_IN, "antigravity": accounts.FOUND}
+    assert not (home / "agy-ran").exists()
     lines = accounts.summary(found)
     assert not any("max" in line or "sk-" in line for line in lines)  # only categories
     assert "Anthropic API key" in lines[1]
+    assert lines[2] == "Antigravity (agy): found; sign-in checked on first use; use provider antigravity: (no API key)"
 
 
 def test_a_hanging_cli_times_out_without_holding_up_the_others(home, monkeypatch):
@@ -84,7 +86,7 @@ def test_a_hanging_cli_times_out_without_holding_up_the_others(home, monkeypatch
     start = time.monotonic()
     found = detect(home, timeout=timeout)
     took = time.monotonic() - start
-    assert found == {"codex": accounts.TIMED_OUT, "claude": accounts.TIMED_OUT, "antigravity": accounts.SIGNED_IN}
+    assert found == {"codex": accounts.TIMED_OUT, "claude": accounts.TIMED_OUT, "antigravity": accounts.FOUND}
     # In turn, the two hanging probes alone would take 2 x timeout.
     assert took < 2 * timeout - 1, f"probes ran in turn or waited past the deadline: {took:.1f}s"
 
@@ -118,7 +120,6 @@ def test_classify_keeps_a_category_only():
     assert claude(0, '{"loggedIn": "yes"}') == accounts.UNKNOWN
     assert claude(1, '{"loggedIn": true}') == accounts.SIGNED_OUT
     assert by_id("codex").classify(1, "Not logged in") == accounts.SIGNED_OUT
-    assert by_id("antigravity").classify(2, "") == accounts.SIGNED_OUT
 
 
 def test_doctor_lines_come_from_detect_only():

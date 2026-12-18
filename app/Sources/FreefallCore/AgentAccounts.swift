@@ -1,7 +1,7 @@
 import Foundation
 
 /// "Signed in on this Mac": which agent CLIs are installed and signed in,
-/// found by running each CLI's own status command. Onboarding shows these
+/// found by running each CLI's own status command (agy has none: found is enough). Onboarding shows these
 /// first, so a user with a plan already set up does not paste a key.
 ///
 /// Same boundary as `ChatGPTPlan`: Freefall finds the CLI in the usual
@@ -24,11 +24,13 @@ public enum AgentCLI: String, CaseIterable, Sendable {
     }
 
     /// The CLI's own sign-in check. Never a login, never an interactive prompt.
+    /// Empty: the CLI has none (agy 1.5 has no `login` command), so a trusted
+    /// one that was found counts as `.found` and agy reports sign-in on first use.
     public var statusArguments: [String] {
         switch self {
         case .codex: return ["login", "status"]
         case .claude: return ["auth", "status"]
-        case .antigravity: return ["login", "--status"]
+        case .antigravity: return []
         }
     }
 
@@ -52,7 +54,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
         // Claude Free, Pro, Max or Ultra plan, so a signed-in Claude Code
         // leads to the Anthropic API key instead (docs/onboarding.md).
         case .claude: return .manual("Anthropic")
-        // The Google AI plan through the user's own agy (text only: no screenshots).
+        // The Google AI plan through the user's own agy.
         case .antigravity: return .provider(BrainLaunch.geminiPlanName)
         }
     }
@@ -62,7 +64,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
         switch self {
         case .codex: return "Your ChatGPT plan through the Codex CLI. No API key."
         case .claude: return "Anthropic lets only its own apps use a Claude plan. Add an Anthropic API key instead."
-        case .antigravity: return "Your Google AI plan through the Antigravity CLI. No API key. Text only: it does not see screenshots."
+        case .antigravity: return "Your Google AI plan through the Antigravity CLI. No API key."
         }
     }
 
@@ -95,7 +97,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
             else { return .unknown }
             return loggedIn ? .signedIn : .signedOut
         case .antigravity:
-            return exitCode == 0 ? .signedIn : .signedOut
+            return .found  // never run: no status command
         }
     }
 }
@@ -109,10 +111,11 @@ public enum AgentRoute: Equatable, Sendable {
 }
 
 public enum AgentAccount: Equatable, Sendable {
-    case checking, missing, signedIn, apiKeyOnly, signedOut, unknown, timedOut
+    /// `found`: installed and trusted, sign-in checked on first use (a CLI with no status command).
+    case checking, missing, signedIn, found, apiKeyOnly, signedOut, unknown, timedOut
 
-    /// Shown under "Signed in on this Mac".
-    public var signedIn: Bool { self == .signedIn }
+    /// Shown under "Signed in on this Mac" and offered as a model.
+    public var signedIn: Bool { self == .signedIn || self == .found }
 }
 
 /// Runs a short status command and keeps at most `limit` bytes of its output.
@@ -259,6 +262,7 @@ public enum AgentAccounts {
         let explicit = cli.explicitVariable.flatMap { env[$0] }
         guard let exe = find(cli, path: env["PATH"], home: home, explicit: explicit, nvmBins: nvmBins, isTrusted: isTrusted)
         else { return .missing }
+        guard !cli.statusArguments.isEmpty else { return .found }
         var child = ChatGPTPlan.childEnvironment(env, codex: exe, home: home, nvmBins: nvmBins)
         for k in configVariables { if let v = env[k] { child[k] = v } }
         guard let r = CLIProbe.run(exe, cli.statusArguments, environment: child, directory: home, timeout: timeout)
@@ -287,6 +291,16 @@ public enum AgentAccounts {
         }
         group.wait()
         return out
+    }
+
+    /// The Gemini plan's one status line (Settings, onboarding). agy has no
+    /// sign-in check, so a found agy may still need its first sign-in.
+    public static func geminiPlanStatus(_ account: AgentAccount?) -> String {
+        switch account {
+        case .found?, .signedIn?: return "Antigravity CLI (agy) found. Run agy once in Terminal to sign in."
+        case .checking?, nil: return "Looking for the Antigravity CLI (agy)."
+        default: return "Antigravity CLI (agy) not found. Install it, then run agy once in Terminal to sign in."
+        }
     }
 
     /// The cards under "Signed in on this Mac", in a fixed order.

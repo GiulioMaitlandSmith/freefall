@@ -28,6 +28,15 @@ import Testing
         }
     }
 
+    @Test func aFoundAntigravityCLIOffersTheGeminiPlanAfterTheChatGPTPlan() {
+        let offer = ModelChoice.offer(provider: "OpenAI", chatgpt: .signedOut, geminiPlan: true, keySaved: noKeys)
+        #expect(offer?.provider == BrainLaunch.geminiPlanName)
+        #expect(offer?.title == "Use my Gemini plan")
+        #expect(ModelChoice.offer(provider: "Demo", chatgpt: .chatgpt, geminiPlan: true, keySaved: noKeys)?.provider
+            == ChatGPTPlan.providerName)
+        #expect(ModelChoice.offer(provider: BrainLaunch.geminiPlanName, chatgpt: .missing, keySaved: noKeys) == nil)
+    }
+
     @Test func demoWithASavedKeyOffersThatProvider() {
         let offer = ModelChoice.offer(provider: "Demo", chatgpt: .missing, keySaved: { $0 == "GEMINI_API_KEY" })
         #expect(offer?.provider == "Gemini")

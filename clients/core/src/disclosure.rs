@@ -123,7 +123,16 @@ pub fn recipient(spec: &str, base_url: &dyn Fn(&str) -> Option<String>) -> Optio
     let Some(company) = company(&vendor) else {
         return Some(vendor); // unknown here: say what the brain said
     };
-    match model_company(rest) {
+    // The Antigravity CLI sends a Claude model to Anthropic through Google;
+    // "" and "default" are its default, claude-sonnet-5-5-low.
+    let agy_claude = matches!(vendor.as_str(), "antigravity" | "agy")
+        && (rest.is_empty() || rest == "default" || rest.to_ascii_lowercase().starts_with("claude-"));
+    let routed = if agy_claude {
+        Some("Anthropic")
+    } else {
+        model_company(rest)
+    };
+    match routed {
         Some(routed) if routed != company => Some(format!("{company} ({routed} model)")),
         _ => Some(company.into()),
     }
@@ -297,6 +306,15 @@ mod tests {
             assert_eq!(recipient(local, &none), None, "{local}");
         }
         assert_eq!(recipient("someco:model", &none).as_deref(), Some("someco"));
+        assert_eq!(
+            recipient("antigravity:claude-sonnet-5-5-low", &none).as_deref(),
+            Some("Google (Anthropic model)")
+        );
+        assert_eq!(recipient("agy:", &none).as_deref(), Some("Google (Anthropic model)"));
+        assert_eq!(
+            recipient("antigravity:gemini-helium-low", &none).as_deref(),
+            Some("Google")
+        );
     }
 
     #[test]

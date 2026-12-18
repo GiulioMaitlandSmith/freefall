@@ -109,7 +109,7 @@ def test_the_apps_brain_without_an_openai_key_reports_no_openai_job(env, capsys)
     args.func(args)
     cfg = seen["cfg"]
     assert (cfg.decider, cfg.stt) == ("local", "off")
-    assert f"note: speech-to-text {HOSTED_STT} has no key, so push to talk is off" in capsys.readouterr().out
+    assert f"note: speech-to-text {HOSTED_STT} has no key, so Freefall.app transcribes" in capsys.readouterr().out
 
 
 def test_speech_to_text_turned_off_stays_off_with_a_deepseek_planner(env):

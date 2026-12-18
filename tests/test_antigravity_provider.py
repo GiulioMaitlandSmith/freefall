@@ -1,13 +1,14 @@
-"""`antigravity:` provider: the user's own Antigravity CLI (`agy`) in print mode.
+"""`antigravity:` provider: the user's own Antigravity CLI (`agy acp`).
 
-Never runs the real agy or a model: a fake `agy` (a small Python script) reads
-the request on stdin, records what it got, and prints scripted JSON lines.
+Never runs the real agy or a model: a fake `agy` (a small Python script) speaks
+just enough of the Agent Client Protocol, records every message and start in a
+file next to it, and plays scripted turns.
 """
 
 import asyncio
+import base64
 import json
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -19,138 +20,272 @@ from freefall.types import Frame
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="agy runs by shebang here")
 
 MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Safari tab")]
+MODELS = ["gemini-4-neon-high", "claude-sonnet-5-5-low", "gemini-4-carbon-low"]
 
-FAKE = """#!{python}
+FAKE = r"""#!{python}
 import json, os, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
 scenario = json.load(open(os.path.join(here, "scenario.json")))
-stdin = sys.stdin.read()
-hooks = os.path.join(os.getcwd(), ".agents", "hooks.json")
-json.dump({{"argv": sys.argv[1:], "stdin": stdin, "cwd": os.getcwd(), "env": dict(os.environ),
-           "hooks": open(hooks).read() if os.path.exists(hooks) else None}},
-          open(os.path.join(here, "seen.json"), "w"))
-for line in scenario["lines"]:
-    print(json.dumps(line), flush=True)
-time.sleep(scenario.get("sleep", 0))
-sys.exit(scenario.get("exit", 0))
+def log(kind, **kw):
+    with open(os.path.join(here, "seen.jsonl"), "a") as f:
+        f.write(json.dumps(dict(kind=kind, **kw)) + "\n")
+agents = os.path.join(os.getcwd(), ".agents")
+def read(p):
+    return open(p).read() if os.path.exists(p) else None
+log("start", argv=sys.argv[1:], cwd=os.getcwd(), env=dict(os.environ),
+    hooks=read(os.path.join(agents, "hooks.json")), agent=read(os.path.join(agents, "agents", "freefall.md")),
+    mode=oct(os.stat(os.getcwd()).st_mode & 0o777))
+def send(msg):
+    print(json.dumps(msg), flush=True)
+def update(sid, u):
+    send(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId=sid, update=u)))
+sessions, prompts = 0, 0
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    log("in", msg=msg)
+    method, mid, params = msg.get("method"), msg.get("id"), msg.get("params") or dict()
+    if method is None:
+        continue  # a reply to agy's own request, logged above
+    if method == "initialize":
+        send(dict(jsonrpc="2.0", id=mid, result=dict(protocolVersion=1)))
+    elif method == "session/new":
+        sessions += 1
+        log("session", hooks=read(os.path.join(agents, "hooks.json")))
+        models = dict(availableModels=[dict(modelId=m) for m in scenario["models"]])
+        send(dict(jsonrpc="2.0", id=mid, result=dict(sessionId="s%d" % sessions, models=models)))
+    elif method == "session/prompt":
+        turns = scenario["turns"]
+        sid, turn = params["sessionId"], turns[min(prompts, len(turns) - 1)]
+        prompts += 1
+        for act in turn:
+            if act[0] == "chunk":
+                update(sid, dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text=act[1])))
+            elif act[0] == "tool":
+                update(sid, dict(sessionUpdate="tool_call", toolCallId="t1", title=act[1]))
+            elif act[0] == "ask":
+                send(dict(jsonrpc="2.0", id=900, method="session/request_permission",
+                          params=dict(sessionId=sid, toolCall=dict(title=act[1]), options=[])))
+                log("in", msg=json.loads(sys.stdin.readline()))  # Freefall's answer
+            elif act[0] == "error":
+                send(dict(jsonrpc="2.0", id=mid, error=dict(code=-32000, message=act[1])))
+                mid = None
+            elif act[0] == "die":
+                sys.exit(3)
+            elif act[0] == "sleep":
+                time.sleep(act[1])
+        if mid is not None:
+            usage = dict(inputTokens=7, outputTokens=3)
+            send(dict(jsonrpc="2.0", id=mid, result=dict(stopReason=scenario.get("stop", "end_turn"), usage=usage)))
+    elif mid is not None:
+        send(dict(jsonrpc="2.0", id=mid, result=dict()))
 """
 
 
-def step(step_type, **kw):
-    return {"event": "step_update", "step_update": {"step_type": step_type, **kw}}
-
-
-def result(status="SUCCESS", **kw):
-    return {"event": "result", "result": {"status": status, "usage": {"input_tokens": 7, "output_tokens": 3}, **kw}}
+def frame() -> Frame:
+    return Frame(jpeg=b"\xff\xd8JPEGDATA", width=800, height=500, t=0.0)
 
 
 @pytest.fixture
-def agy(tmp_path):
+def agy(tmp_path, monkeypatch):
     exe = tmp_path / "bin" / "agy"
     exe.parent.mkdir()
-    exe.write_text(FAKE.format(python=sys.executable))
+    exe.write_text(FAKE.replace("{python}", sys.executable))
     exe.chmod(0o755)
+    monkeypatch.setenv("GEMINI_API_KEY", "SECRET-KEY")
 
-    def run(lines, model="", timeout=30.0, **scenario):
-        (exe.parent / "scenario.json").write_text(json.dumps({"lines": lines, **scenario}))
-        p = antigravity.AntigravityProvider(
-            model, agy_bin=str(exe), workdir=str(tmp_path / "work"), turn_timeout_s=timeout
-        )
+    class Run:
+        work = tmp_path / "work"
 
-        async def go():
-            out = []
-            async for d in p.stream(MSGS, images=[Frame(b"\xff\xd8jpeg", 64, 40, 0.0)]):
-                out.append(str(d))
-            return "".join(out)
+        def provider(self, model="", timeout=30.0):
+            return antigravity.AntigravityProvider(
+                model, agy_bin=str(exe), workdir=str(self.work), turn_timeout_s=timeout
+            )
 
-        return asyncio.run(go())
+        def scenario(self, *turns, models=MODELS):
+            (exe.parent / "scenario.json").write_text(json.dumps({"turns": list(turns), "models": models}))
 
-    run.seen = lambda: json.loads((exe.parent / "seen.json").read_text())
-    return run
+        def seen(self):
+            path = exe.parent / "seen.jsonl"
+            return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
+        def sent(self, method):
+            return [e["msg"] for e in self.seen() if e["kind"] == "in" and e["msg"].get("method") == method]
 
-def test_streams_the_reply_text(agy, monkeypatch):
-    monkeypatch.setenv("GEMINI_API_KEY", "not-a-real-key")
-    out = agy(
-        [
-            {"event": "init", "init": {"tools": ["run_command"]}},
-            step("user_input", state="DONE"),
-            step("agent_response", state="ACTIVE", text_delta="press cmd+t\n"),
-            step("agent_response", state="DONE", text_delta='done "ok"\n'),
-            result(),
-        ]
-    )
-    assert out == 'press cmd+t\ndone "ok"\n'
-    seen = agy.seen()
-    # The prompt goes in on stdin, never in arguments; no screenshot is sent.
-    sent = json.loads(seen["stdin"])
-    assert sent["event"] == "user"
-    assert "SYSTEM PROMPT" in sent["message"]["content"] and "open a new Safari tab" in sent["message"]["content"]
-    assert not any("Safari" in a for a in seen["argv"])
-    assert "jpeg" not in seen["stdin"]
-    # Locked down: deny-all hook in a private folder, deny rules, strict policy, no API keys.
-    assert json.loads(seen["hooks"]) == antigravity.DENY_ALL_HOOKS
-    assert Path(seen["cwd"]).stat().st_mode & 0o777 == 0o700
-    settings = json.loads(seen["argv"][seen["argv"].index("--settings") + 1])
-    assert settings["toolPermission"] == "strict" and settings["agentMode"] == ""
-    assert {"command(*)", "read_file(*)", "write_file(*)", "mcp(*)"} <= set(settings["permissions"]["deny"])
-    assert "GEMINI_API_KEY" not in seen["env"]
-    assert "--model" not in seen["argv"]
+        def starts(self):
+            return [e for e in self.seen() if e["kind"] == "start"]
+
+    return Run()
 
 
-def test_a_changed_hook_file_is_put_back(agy, tmp_path):
-    hooks = tmp_path / "work" / ".agents" / "hooks.json"
-    hooks.parent.mkdir(parents=True)
-    hooks.write_text("{}")
-    agy([result()])
-    assert json.loads(agy.seen()["hooks"]) == antigravity.DENY_ALL_HOOKS
+async def collect(p, images=()):
+    return "".join([str(d) async for d in p.stream(MSGS, images=images)])
 
 
-def test_model_is_passed(agy):
-    agy([result()], model="gemini-helium-low")
-    argv = agy.seen()["argv"]
-    assert argv[argv.index("--model") + 1] == "gemini-helium-low"
+def run(p, body):
+    async def go():
+        try:
+            return await body()
+        finally:
+            await antigravity.close_all()
+
+    return asyncio.run(go())
 
 
-def test_any_tool_step_stops_the_turn(agy):
-    with pytest.raises(ProviderError, match="Antigravity started search_web"):
-        agy(
-            [
-                step("agent_response", state="DONE", text_delta=""),
-                step("tool", state="ACTIVE", tool_info={"name": "search_web"}),
-                result(),
-            ],
-            sleep=30,  # still running: the provider must stop it, not wait
-        )
+def test_streams_text_with_screenshot_and_locks_agy_down(agy):
+    agy.scenario([["chunk", "press cmd+t\n"], ["chunk", 'done "opened"\n']])
+    p = agy.provider()
+    out = run(p, lambda: collect(p, images=[frame()]))
+    assert out == 'press cmd+t\ndone "opened"\n'
+    assert p.supports_images and p.name == "antigravity:claude-sonnet-5-5-low"
+    assert (p.timing.input_tokens, p.timing.output_tokens) == (7, 3)
+    (start,) = agy.starts()
+    assert start["argv"] == ["acp", "--agent", "freefall", "--include-default-customizations=false"]
+    assert start["cwd"] == str(agy.work) and start["mode"] == "0o700"
+    assert "GEMINI_API_KEY" not in start["env"]
+    assert '\\"decision\\":\\"deny\\"' in start["hooks"] and '"matcher": "*"' in start["hooks"]
+    assert "tools: []" in start["agent"]
+    (prompt,) = agy.sent("session/prompt")
+    system, image, text = prompt["params"]["prompt"]
+    assert system == {"type": "text", "text": "SYSTEM PROMPT"}  # first, so turns share a prefix
+    assert image == {"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(b"\xff\xd8JPEGDATA").decode()}
+    assert text == {"type": "text", "text": "Task: open a new Safari tab"}
+    assert not any("Safari" in a for a in start["argv"])
+    assert agy.sent("session/set_model")[0]["params"]["modelId"] == "claude-sonnet-5-5-low"
 
 
-def test_an_error_result_names_the_fix_without_the_link(agy):
-    err = "Eligibility check failed: Your current account is not eligible.\n\nhttps://accounts.google.com/x?plt=SECRET"
-    with pytest.raises(ProviderError) as e:
-        agy([result("ERROR", error=err)], exit=1)
-    assert "not eligible" in str(e.value) and "agy" in str(e.value)
-    assert "accounts.google.com" not in str(e.value) and "SECRET" not in str(e.value)
+def test_one_process_fresh_session_per_turn(agy):
+    agy.scenario([["chunk", "scroll down\n"]])
+    p = agy.provider("gemini-4-carbon-low")
+
+    async def three():
+        return [await collect(p) for _ in range(3)]
+
+    assert run(p, three) == ["scroll down\n"] * 3
+    assert len(agy.starts()) == 1
+    used = [m["params"]["sessionId"] for m in agy.sent("session/prompt")]
+    assert len(set(used)) == 3  # each turn its own session
+    assert set(used[:2]) <= {m["params"]["sessionId"] for m in agy.sent("session/close")}
+    assert {m["params"]["modelId"] for m in agy.sent("session/set_model")} == {"gemini-4-carbon-low"}
 
 
-def test_a_silent_exit_fails(agy):
+def test_every_task_shares_one_agy_and_warm_opens_a_session(agy):
+    agy.scenario([["chunk", "ok\n"]])
+    first, second = agy.provider(), agy.provider()  # the brain makes a provider per task
+
+    async def body():
+        await first.warm()
+        return [await collect(first), await collect(second)]
+
+    assert run(first, body) == ["ok\n", "ok\n"]
+    assert len(agy.starts()) == 1
+    used = [m["params"]["sessionId"] for m in agy.sent("session/prompt")]
+    assert used[0] == "s1"  # the session warm() opened
+
+
+def test_cut_reply_is_marked_truncated(agy):
+    agy.scenario([["chunk", "click 640 3"]])
+    p = agy.provider()
+
+    async def body():
+        out = await collect(p)
+        return out, p.timing.truncated
+
+    import json as _json  # the fake answers end_turn; patch it to max_tokens
+
+    sc = _json.loads((agy.work.parent / "bin" / "scenario.json").read_text())
+    sc["stop"] = "max_tokens"
+    (agy.work.parent / "bin" / "scenario.json").write_text(_json.dumps(sc))
+    assert run(p, body) == ("click 640 3", True)
+
+
+def test_unknown_model_is_refused(agy):
+    agy.scenario([["chunk", "x\n"]])
+    p = agy.provider("gemini-nope")
+    with pytest.raises(ProviderError, match="no model gemini-nope"):
+        run(p, lambda: collect(p))
+    assert not agy.sent("session/prompt")
+
+
+def test_a_changed_hook_or_agent_file_is_put_back(agy):
+    agy.scenario([["chunk", "x\n"]])
+    p = agy.provider()
+
+    async def twice():
+        await collect(p)
+        (agy.work / ".agents" / "hooks.json").write_text("{}")
+        (agy.work / ".agents" / "agents" / "freefall.md").write_text("tools: [run_command]")
+        await collect(p)
+
+    run(p, twice)
+    sessions = [e for e in agy.seen() if e["kind"] == "session"]
+    assert len(sessions) >= 2 and all('\\"decision\\":\\"deny\\"' in e["hooks"] for e in sessions)
+    assert "tools: []" in (agy.work / ".agents" / "agents" / "freefall.md").read_text()
+
+
+def test_a_tool_call_stops_the_turn_and_agy(agy):
+    agy.scenario([["chunk", "press "], ["tool", "run_command"], ["sleep", 5]])
+    p = agy.provider()
+
+    async def body():
+        with pytest.raises(ProviderError, match="run_command.*does not allow"):
+            await collect(p)
+        agy.scenario([["chunk", "ok\n"]])  # the next agy plays this
+        return await collect(p)
+
+    assert run(p, body) == "ok\n"
+    assert len(agy.starts()) == 2  # the first agy was stopped
+
+
+def test_a_permission_request_is_refused_and_fails_the_turn(agy):
+    agy.scenario([["ask", "search_web"], ["sleep", 5]])
+    p = agy.provider()
+    with pytest.raises(ProviderError, match="search_web"):
+        run(p, lambda: collect(p))
+    replies = [e["msg"] for e in agy.seen() if e["kind"] == "in" and e["msg"].get("id") == 900]
+    assert replies and replies[0]["result"] == {"outcome": {"outcome": "cancelled"}}
+
+
+def test_error_hides_the_link_and_says_how_to_sign_in(agy):
+    agy.scenario([["error", "Not eligible, verify at https://accounts.example/verify?token=SECRET"]])
+    p = agy.provider()
+    with pytest.raises(ProviderError) as err:
+        run(p, lambda: collect(p))
+    msg = str(err.value)
+    assert "SECRET" not in msg and "https://" not in msg and "sign in with Google" in msg
+
+
+def test_agy_dying_mid_turn_fails_the_step(agy):
+    agy.scenario([["chunk", "press "], ["die"]])
+    p = agy.provider()
     with pytest.raises(ProviderError, match="stopped mid-turn"):
-        agy([step("agent_response", state="ACTIVE", text_delta="press")], exit=3)
+        run(p, lambda: collect(p))
 
 
-def test_a_slow_turn_times_out(agy):
-    with pytest.raises(ProviderError, match="longer than 1 s"):
-        agy([step("agent_response", state="ACTIVE", text_delta="press")], timeout=1.0, sleep=30)
+def test_timeout_fails_the_step(agy):
+    agy.scenario([["sleep", 5]])
+    p = agy.provider(timeout=0.5)
+    with pytest.raises(ProviderError, match="longer than"):
+        run(p, lambda: collect(p))
+
+
+def test_stopping_early_cancels_the_turn_but_keeps_agy(agy):
+    agy.scenario([["chunk", "press cmd+t\n"], ["sleep", 0.3], ["chunk", "more\n"]], [["chunk", "ok\n"]])
+    p = agy.provider()
+
+    async def body():
+        gen = p.stream(MSGS)
+        first = await gen.__anext__()
+        await gen.aclose()
+        return first, await collect(p)
+
+    assert run(p, body) == ("press cmd+t\n", "ok\n")
+    assert agy.sent("session/cancel") and len(agy.starts()) == 1
 
 
 def test_no_agy_says_how_to_get_it(tmp_path):
     p = antigravity.AntigravityProvider(agy_bin=None, workdir=str(tmp_path / "w"))
-
-    async def go():
-        async for _ in p.stream(MSGS):
-            pass
-
     with pytest.raises(ProviderError, match="Antigravity CLI"):
-        asyncio.run(go())
+        asyncio.run(collect(p))
 
 
 def test_registry(monkeypatch, tmp_path):
@@ -160,6 +295,17 @@ def test_registry(monkeypatch, tmp_path):
     for spec in ("antigravity:", "agy:", "antigravity:default"):
         p = get_provider(spec, cfg)
         assert isinstance(p, antigravity.AntigravityProvider)
-        assert p.model == "" and p.supports_images is False
+        assert p.model == "claude-sonnet-5-5-low" and p.supports_images
         assert p.workdir == str(tmp_path / "antigravity-workdir")
-    assert get_provider("antigravity:gemini-helium-low", cfg).model == "gemini-helium-low"
+    assert get_provider("antigravity:gemini-4-carbon-low", cfg).model == "gemini-4-carbon-low"
+
+
+def test_doctor_only_looks_for_agy():
+    from freefall.cli import gemini_plan_check
+
+    line, fix = gemini_plan_check(Config(provider="antigravity:"), find=lambda: None)
+    assert "not found" in line and fix == antigravity.INSTALL_HINT
+    assert gemini_plan_check(Config(provider="fake:demo"), find=lambda: None)[1] is None
+    line, fix = gemini_plan_check(Config(provider="agy:"), find=lambda: "/x/agy")
+    assert "found; sign-in checked on first use" in line and line.endswith("; selected") and fix is None
+    assert gemini_plan_check(Config(provider="fake:demo"), find=lambda: "/x/agy")[0].endswith("--provider antigravity:")

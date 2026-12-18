@@ -1372,7 +1372,8 @@ final class AppState: ObservableObject {
         endAudioCapture()
         listening = false
         session?.endAudio()
-        overlay.model.set(state: .thinking)
+        // Thinking only when a brain will answer; otherwise it would never clear.
+        if session != nil, status == .connected { overlay.model.set(state: .thinking) } else { overlay.model.showError("Not connected to the brain") }
     }
 
     // MARK: - Companion: microphone, answer, memory

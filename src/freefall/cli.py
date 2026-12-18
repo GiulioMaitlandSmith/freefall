@@ -580,7 +580,8 @@ def _model_fixes(
         fixes.append(
             "No model is reachable: no API key in the environment and no local server running. Pick one: "
             "export OPENROUTER_API_KEY=... (one key, many models), start Ollama (ollama serve), or "
-            "use your ChatGPT plan: install the Codex CLI, run codex login, then --provider chatgpt:. "
+            "use your ChatGPT plan: install the Codex CLI, run codex login, then --provider chatgpt:, or "
+            "your Google AI plan: install the Antigravity CLI, run agy once, then --provider antigravity:. "
             "Using the app instead? Paste the key in Freefall.app > Settings > Models; the app hands it "
             "only to the brain it starts, not to this terminal. To try it with no model at all: "
             "freefall run --provider fake:demo --text hi"
@@ -747,9 +748,26 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     return line, fix
 
 
+def gemini_plan_check(cfg: Config, find=None) -> tuple[str, str | None]:
+    """(status line, fix or None) for the Gemini plan (`antigravity:`). Only
+    looks for a trusted agy: agy has no sign-in check, so nothing runs and
+    nothing goes over the network; agy reports a sign-in problem on first use."""
+    from .providers import antigravity
+
+    agy = (find or antigravity.find_agy)()
+    selected = split_spec(cfg.provider)[0] in ("antigravity", "agy")
+    if not agy:
+        return (
+            "Antigravity CLI not found (optional: lets Freefall use your Google AI plan, provider antigravity:)",
+            antigravity.INSTALL_HINT if selected else None,
+        )
+    line = f"Antigravity CLI at {agy}, found; sign-in checked on first use (run agy once to sign in)"
+    return line + ("; selected" if selected else "; use it with --provider antigravity:"), None
+
+
 def agent_accounts_check(detect=None) -> list[str]:
-    """`codex login status`, `claude auth status` and `agy login --status`, at
-    once, each with a deadline; categories only, no credential file opened."""
+    """`codex login status` and `claude auth status` at once, each with a
+    deadline, and whether agy is found; categories only, no credential file opened."""
     from . import accounts
 
     return accounts.summary((detect or accounts.detect)())
@@ -846,6 +864,8 @@ def cmd_doctor(args) -> int:
     print_report(f"Voice (speech-to-text): {voice_line}", rest="  ")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print_report(f"ChatGPT plan: {plan_line}", rest="  ")
+    gemini_line, gemini_fix = gemini_plan_check(cfg)
+    print_report(f"Gemini plan: {gemini_line}", rest="  ")
     print_report("Agent CLIs signed in on this Mac (their own status command only):")
     for line in agent_accounts_check():
         print_report(line, first="  ", rest="    ")
@@ -853,6 +873,8 @@ def cmd_doctor(args) -> int:
     up = _local_up(local)
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
+    if gemini_line.startswith("Antigravity CLI at "):
+        up.add("antigravity")  # so is a found agy (Google AI plan); sign-in shows on first use
     fixes = app_fixes + doctor_fixes(perms, keys, up, cfg, _host_app(), selection, app_installed=has_app)
     if has_app:
         # Not fixes: turning these on helps only `freefall run` in this terminal, never Freefall.app.
@@ -866,6 +888,8 @@ def cmd_doctor(args) -> int:
         fixes.append(voice_fix)
     if plan_fix:
         fixes.append(plan_fix)
+    if gemini_fix:
+        fixes.append(gemini_fix)
     for note in doctor_notes(cfg):
         print()
         print_report(f"Note: {note}", rest="  ")
@@ -1713,16 +1737,22 @@ def serve_notes(cfg: Config) -> list[str]:
         # voice never goes to a company the app did not name.
         notes.append(f"speech-to-text {cfg.stt} has no key, using deepseek:asr")
         cfg.stt = "deepseek:asr"
+    from_app = os.environ.get(APP_KEYS_ENV)
     if not _vendor_has_key(cfg, cfg.stt):
         # As the checker above: a speech-to-text without its key is never
         # reported in session.created as a company the app must name (public
-        # #1250), and push to talk says to pick a speech model instead.
-        notes.append(
-            f"speech-to-text {cfg.stt} has no key, so push to talk is off until you pick a speech model "
-            "on this computer or give it its key"
-        )
+        # #1250). The Mac app then transcribes with Apple's on-device speech.
+        if from_app is not None:
+            notes.append(
+                f"speech-to-text {cfg.stt} has no key, so Freefall.app transcribes push to talk on this Mac "
+                "with Apple speech (no voice leaves this Mac); give it its key for cloud speech"
+            )
+        else:
+            notes.append(
+                f"speech-to-text {cfg.stt} has no key, so push to talk is off until you pick a speech model "
+                "on this computer or give it its key"
+            )
         cfg.stt = "off"
-    from_app = os.environ.get(APP_KEYS_ENV)
     key_vendor = _key_vendor(cfg.provider)
     if not _vendor_has_key(cfg, cfg.provider):
         env = KEY_ENV_FOR.get(key_vendor or "", f"a {key_vendor} key")

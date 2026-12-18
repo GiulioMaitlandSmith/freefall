@@ -123,6 +123,183 @@ extension BuddyState {
     var usesCanopy: Bool { !(self == .waiting || self == .paused || self == .error) }
 }
 
+/// The look of the user's own pointer: the system cursor's silhouette and
+/// hotspot (top-left origin, points). Equal when size, hotspot and pixels
+/// match, so the model republishes only when the cursor really changed.
+public struct PointerShape: Equatable {
+    public let size: CGSize
+    public let hotSpot: CGPoint
+    let fingerprint: Int
+    /// Opaque where the cursor is, 2 px per point. Alpha below ~40% (its soft
+    /// shadow) drops out; a short ramp above keeps the edge anti-aliased.
+    let mask: CGImage
+    /// Middle of the cursor's opaque part, as a fraction of the image: the
+    /// running light turns round this.
+    let body: UnitPoint
+
+    public static func == (a: Self, b: Self) -> Bool {
+        a.size == b.size && a.hotSpot == b.hotSpot && a.fingerprint == b.fingerprint
+    }
+
+    /// Centre of the image relative to the hotspot.
+    public var hotSpotToCenter: CGSize { CGSize(width: size.width / 2 - hotSpot.x, height: size.height / 2 - hotSpot.y) }
+
+    /// Fallback until the system names the cursor: macOS's standard arrow
+    /// with its white rim, drawn with a 2 pt margin like the system's own
+    /// cursor images (an edge-touching image outlines badly), tip at (2, 2).
+    public static let arrow: PointerShape = {
+        let image = NSImage(size: NSSize(width: 18, height: 25), flipped: true) { _ in
+            let p = NSBezierPath()
+            p.move(to: NSPoint(x: 2, y: 2))
+            for (x, y) in [(0, 17.5), (4.2, 13.6), (7, 20.5), (10.3, 19), (7.6, 12.6), (13.2, 12.6)] { p.line(to: NSPoint(x: x + 2, y: y + 2)) }
+            p.close()
+            NSColor.black.setFill()
+            p.fill()
+            return true
+        }
+        return PointerShape(image: image, hotSpot: CGPoint(x: 2, y: 2))!
+    }()
+
+    init(size: CGSize, hotSpot: CGPoint, fingerprint: Int, mask: CGImage, body: UnitPoint) {
+        self.size = size
+        self.hotSpot = hotSpot
+        self.fingerprint = fingerprint
+        self.mask = mask
+        self.body = body
+    }
+
+    /// The cursor image rendered at 2 px per point; `scale` enlarges it (the
+    /// accessibility cursor size). Hashes the rendered bytes, not
+    /// tiffRepresentation: that costs ~5 ms a call, this well under 1 ms.
+    public init?(image: NSImage, hotSpot: CGPoint, scale: CGFloat = 1) {
+        let w = Int((image.size.width * 2).rounded()), h = Int((image.size.height * 2).rounded())
+        guard w > 0, h > 0, w * h < 1 << 20,
+              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        image.draw(in: NSRect(x: 0, y: 0, width: w, height: h))
+        NSGraphicsContext.restoreGraphicsState()
+        guard let data = ctx.data else { return nil }
+        let px = UnsafeMutableRawBufferPointer(start: data, count: w * h * 4)
+        var hasher = Hasher()
+        hasher.combine(bytes: UnsafeRawBufferPointer(px))
+        var lo = CGPoint(x: w, y: h), hi = CGPoint.zero  // opaque bounds, rows top down
+        for i in stride(from: 0, to: px.count, by: 4) {
+            let v = UInt8(min(255, max(0, (Int(px[i + 3]) - 100) * 4)))
+            px[i] = v; px[i + 1] = v; px[i + 2] = v; px[i + 3] = v
+            if v > 0 {
+                let x = CGFloat(i / 4 % w), y = CGFloat(i / 4 / w)
+                lo = CGPoint(x: min(lo.x, x), y: min(lo.y, y)); hi = CGPoint(x: max(hi.x, x), y: max(hi.y, y))
+            }
+        }
+        let body = lo.x <= hi.x ? UnitPoint(x: (lo.x + hi.x + 1) / 2 / CGFloat(w), y: (lo.y + hi.y + 1) / 2 / CGFloat(h)) : .center
+        guard let cg = ctx.makeImage() else { return nil }
+        let s = max(1, scale)
+        self.init(size: CGSize(width: image.size.width * s, height: image.size.height * s),
+                  hotSpot: CGPoint(x: hotSpot.x * s, y: hotSpot.y * s), fingerprint: hasher.finalize(), mask: cg, body: body)
+    }
+
+    /// The cursor on screen now, or nil when the system will not say.
+    public static func current() -> PointerShape? {
+        guard let c = NSCursor.currentSystem else { return nil }
+        // shortcut: assumes NSCursor's image ignores the Accessibility cursor size (unverified: size was 1 here); check once with the slider up.
+        let size = UserDefaults(suiteName: "com.apple.universalaccess")?.double(forKey: "mouseDriverCursorSize") ?? 1
+        return PointerShape(image: c.image, hotSpot: c.hotSpot, scale: size > 1 ? size : 1)
+    }
+}
+
+private let outlinePad: CGFloat = 8  // room for the widest outline: 5 pt, +1 with Increase Contrast
+private let runPeriod = 1.1  // seconds per turn of the running light
+private let doneFlash = 0.7  // the model clears burstStart after 0.7 s
+
+/// The companion resting on the user's pointer: a thin outline traced round
+/// their own cursor. The real cursor is drawn above the overlay, so only a
+/// rim `width` wide shows. Magenta at rest, red and moving with the voice
+/// while listening, a light running round it while busy, a green flash when
+/// done. Place it with its centre at the pointer + `shape.hotSpotToCenter`.
+public struct CursorOutline: View {
+    public let state: BuddyState
+    public var shape: PointerShape = .arrow
+    public var micLevel: Double = 0
+    public var time: Double = 0
+    public var burst: Double? = nil  // seconds since a done burst started
+
+    public init(state: BuddyState, shape: PointerShape = .arrow, micLevel: Double = 0, time: Double = 0, burst: Double? = nil) {
+        self.state = state
+        self.shape = shape
+        self.micLevel = micLevel
+        self.time = time
+        self.burst = burst
+    }
+
+    /// Colour, rim width (points) and whether the running light shows.
+    static func style(state: BuddyState, micLevel: Double, burstAge: Double?, reduceMotion: Bool = false,
+                      increaseContrast: Bool = false) -> (color: Color, width: CGFloat, running: Bool)
+    {
+        let extra: CGFloat = increaseContrast ? 1 : 0
+        if let b = burstAge, b < doneFlash {
+            return (Theme.Palette.landed, (reduceMotion ? 4 : 5 - 3 * CGFloat(b / doneFlash)) + extra, false)
+        }
+        switch state {
+        case .listening:
+            return (Theme.Palette.listen, (reduceMotion ? 3 : 2 + 3 * CGFloat(min(1, max(0, micLevel)))) + extra, false)
+        case .thinking, .working: return (Theme.Palette.pointer, 2 + extra, true)
+        case .waiting, .paused: return (Theme.Palette.hold, 2 + extra, false)
+        case .error: return (Theme.Palette.cutaway, 2 + extra, false)
+        case .idle, .done: return (Theme.Palette.pointer, 2 + extra, false)
+        }
+    }
+
+    /// The cursor silhouette grown by `w` in every direction: copies on a
+    /// circle, about one per 1.25 pt of its rim so the edge stays smooth.
+    func dilated(_ w: CGFloat) -> some View {
+        let n = max(12, Int((w * 5).rounded()))
+        return ZStack {
+            ForEach(0..<n, id: \.self) { i in
+                let a = Double(i) / Double(n) * 2 * .pi
+                silhouette.offset(x: w * cos(a), y: w * sin(a))
+            }
+            silhouette
+        }
+        .frame(width: shape.size.width + 2 * outlinePad, height: shape.size.height + 2 * outlinePad)
+    }
+
+    var silhouette: some View {
+        Image(decorative: shape.mask, scale: 2).resizable().frame(width: shape.size.width, height: shape.size.height)
+    }
+
+    public var body: some View {
+        let reduce = Theme.Motion.reduce
+        let s = Self.style(state: state, micLevel: micLevel, burstAge: burst, reduceMotion: reduce,
+                           increaseContrast: Theme.Accessibility.increaseContrast)
+        let rim = dilated(s.width)
+        let box = CGSize(width: shape.size.width + 2 * outlinePad, height: shape.size.height + 2 * outlinePad)
+        let center = UnitPoint(x: (outlinePad + shape.body.x * shape.size.width) / box.width,
+                               y: (outlinePad + shape.body.y * shape.size.height) / box.height)
+        ZStack {
+            if s.running && !reduce {
+                s.color.opacity(0.35).mask(rim)
+                // A ~60 degree comet: fades in, full colour, a white-hot head.
+                AngularGradient(stops: [.init(color: .clear, location: 0), .init(color: .clear, location: 0.82),
+                                        .init(color: s.color, location: 0.9), .init(color: s.color, location: 0.97),
+                                        .init(color: .white.opacity(0.9), location: 1)],
+                                center: center, angle: .degrees(360 * time / runPeriod))
+                    .mask(rim)
+            } else if s.running {  // Reduce Motion: no travelling light, a slow pulse
+                s.color.opacity(0.6 + 0.3 * sin(2 * .pi * time / 1.6)).mask(rim)
+            } else {
+                s.color.mask(rim)
+            }
+        }
+        .frame(width: box.width, height: box.height)
+        .drawingGroup()
+        .animation(.easeInOut(duration: Theme.Duration.fast), value: state)
+        .accessibilityHidden(true)
+    }
+}
+
 /// A light band sweeping across at 115 degrees every 1.1 s.
 struct ShimmerBand: View {
     let time: Double

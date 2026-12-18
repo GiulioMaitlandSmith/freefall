@@ -144,7 +144,7 @@ def test_serve_says_where_the_key_came_from(monkeypatch):
     monkeypatch.setenv("FREEFALL_APP_KEYS", "OPENROUTER_API_KEY")
     notes = serve_notes(Config(provider="openrouter:x/y", decider="local"))
     assert notes[-1] == "model openrouter:x/y uses OPENROUTER_API_KEY, from Freefall.app (Keychain)"
-    assert len(notes) == 2 and "push to talk is off" in notes[0]  # no OpenAI key for speech (public #1250)
+    assert len(notes) == 2 and "with Apple speech" in notes[0]  # no OpenAI key for speech (public #1250)
     assert not any("sk-or" in n for n in notes)
     monkeypatch.delenv("FREEFALL_APP_KEYS")
     assert serve_notes(Config(provider="openrouter:x/y", decider="local"))[-1].endswith("from this environment")

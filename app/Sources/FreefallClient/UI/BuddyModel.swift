@@ -16,6 +16,8 @@ public final class BuddyModel: ObservableObject {
         public var trail: [TrailDot] = []
         public var shake: CGFloat = 0
         public var time: Double = 0
+        /// Resting on the user's pointer: drawn as an outline round it, not the drop.
+        public var atPointer = false
     }
 
     public struct TrailDot: Equatable, Identifiable {
@@ -36,18 +38,17 @@ public final class BuddyModel: ObservableObject {
             let per = min(0.022, 0.9 / Double(max(1, text.count)))
             return min(text.count, max(0, Int((time - start) / per)))
         }
-        public func expired(at time: Double) -> Bool {
-            guard style == .say else { return false }
+        /// What the user said stays 2 s after its last words came in (each new
+        /// transcript restarts it), a said line until it has been read.
+        public var fadeStart: Double {
+            guard style == .say else { return start + 2 }
             let typed = min(0.9, 0.022 * Double(text.count))
             let words = Double(text.split(separator: " ").count)
-            return time > start + typed + 3 + 0.04 * words + Theme.Duration.slow
+            return start + typed + 3 + 0.04 * words
         }
+        public func expired(at time: Double) -> Bool { time > fadeStart + Theme.Duration.slow }
         public func opacity(at time: Double) -> Double {
-            guard style == .say else { return 1 }
-            let typed = min(0.9, 0.022 * Double(text.count))
-            let words = Double(text.split(separator: " ").count)
-            let fadeStart = start + typed + 3 + 0.04 * words
-            return time < fadeStart ? 1 : max(0, 1 - (time - fadeStart) / Theme.Duration.slow)
+            time < fadeStart ? 1 : max(0, 1 - (time - fadeStart) / Theme.Duration.slow)
         }
     }
 
@@ -99,6 +100,8 @@ public final class BuddyModel: ObservableObject {
     @Published public var ink: [Ink] = []
     @Published public var visible = true
     @Published public private(set) var burstStart: Double?
+    /// The user's cursor as it looks now, traced while resting on the pointer.
+    @Published public private(set) var pointerShape: PointerShape = .arrow
     @Published public private(set) var ripple: (point: CGPoint, time: Double)? {
         didSet {}
     }
@@ -117,6 +120,11 @@ public final class BuddyModel: ObservableObject {
     var errorStart: Double?
     var stateReset: Double?
     var rawLevel: Double = 0
+    /// Settled on the pointer: the tip is the pointer every frame until something flies.
+    var latched = false
+    /// Where the pill and bubble stay while the pointer heads for the pill (global tip), and the state then.
+    public private(set) var pillAnchor: CGPoint?
+    var anchorState: BuddyState?
 
     public init() {
         let p = Displays.pointer
@@ -129,6 +137,8 @@ public final class BuddyModel: ObservableObject {
 
     public func setLabel(_ label: String, detail: String? = nil) {
         let s = BuddyState(label: label)
+        // The brain's Listening right after an error or done must not wipe that pill: the reset timer clears it.
+        if s == .idle, state == .error || state == .done, stateReset != nil { return }
         set(state: s, text: s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
     }
 
@@ -222,6 +232,14 @@ public final class BuddyModel: ObservableObject {
 
     public func setMicLevel(_ level: Double) { rawLevel = min(1, max(0, level)) }
 
+    /// Republishes only when the cursor's look changed; returns whether it did.
+    @discardableResult
+    public func setPointerShape(_ s: PointerShape) -> Bool {
+        guard s != pointerShape else { return false }
+        pointerShape = s
+        return true
+    }
+
     public func draw(_ i: Ink) {
         ink.append(i)
         if ink.count > 24 { ink.removeFirst(ink.count - 24) }
@@ -255,8 +273,7 @@ public final class BuddyModel: ObservableObject {
     /// feedback only. No ripple on landing; the line itself, if it comes,
     /// flies again with the normal `fly(to:)`.
     public func preview(to target: CGPoint) {
-        fly(to: target)
-        flightRipples = false
+        fly(to: target, ripple: false)
         previewing = true
     }
 
@@ -283,15 +300,23 @@ public final class BuddyModel: ObservableObject {
     }
 
     /// Fly the tip to a global point; `then` runs 50 ms after landing (the click).
-    public func fly(to target: CGPoint, then: (() -> Void)? = nil) {
+    public func fly(to target: CGPoint, ripple: Bool = true, then: (() -> Void)? = nil) {
         let t = Self.now
         holdUntil = nil
         previewing = false
-        flightRipples = true
+        flightRipples = ripple
+        latched = false
         if Theme.Motion.reduce {
             pose.tip = target
             flight = nil
             if let then { landing.append((t + 0.15, then)) }
+            return
+        }
+        if hypot(target.x - pose.tip.x, target.y - pose.tip.y) <= 3 {  // already there: no flight to wait for
+            pose.tip = target
+            flight = nil
+            if ripple { clickRipple(at: target) }
+            then?()
             return
         }
         flight = Flight.plan(from: pose.tip, to: target, at: t)
@@ -330,6 +355,7 @@ public final class BuddyModel: ObservableObject {
         lastAdvance = t
         var p = pose
         p.time = t
+        p.atPointer = false
         // mic level: 40 ms attack, 180 ms release
         let tau = rawLevel > micLevel ? 0.04 : 0.18
         let lv = micLevel + (rawLevel - micLevel) * (1 - exp(-dt / tau))
@@ -356,15 +382,36 @@ public final class BuddyModel: ObservableObject {
                 p.scale = 1
                 if flightRipples { clickRipple(at: f.end) }
             }
-        } else if followPointer && state != .working && state != .waiting && !(holdUntil.map { t < $0 } ?? false) {
+        } else if followPointer && tracePath == nil && !(holdUntil.map { t < $0 } ?? false) {
             // Critically-damped-ish spring toward pointer + rest offset.
             let target = CGPoint(x: pointer.x + Theme.Buddy.restOffset.width, y: pointer.y + Theme.Buddy.restOffset.height)
-            let k = 120.0, damp = 2 * sqrt(k) * 0.72
-            let ax = k * (target.x - p.tip.x) - damp * velocity.x
-            let ay = k * (target.y - p.tip.y) - damp * velocity.y
-            velocity = CGPoint(x: velocity.x + ax * dt, y: velocity.y + ay * dt)
-            p.tip = CGPoint(x: p.tip.x + velocity.x * dt, y: p.tip.y + velocity.y * dt)
+            // Latch once settled (Reduce Motion: at once), so the outline never lags the user's own cursor.
+            if !latched, Theme.Motion.reduce
+                || (hypot(target.x - p.tip.x, target.y - p.tip.y) < 3 && hypot(velocity.x, velocity.y) < 60) {
+                latched = true
+            }
+            if latched {
+                p.tip = target
+                velocity = .zero
+                p.atPointer = true
+            } else {  // coming back from a target: glide home
+                let k = 260.0, damp = 2 * sqrt(k) * 0.8
+                let ax = k * (target.x - p.tip.x) - damp * velocity.x
+                let ay = k * (target.y - p.tip.y) - damp * velocity.y
+                velocity = CGPoint(x: velocity.x + ax * dt, y: velocity.y + ay * dt)
+                p.tip = CGPoint(x: p.tip.x + velocity.x * dt, y: p.tip.y + velocity.y * dt)
+            }
             p.trail = []
+        } else {
+            latched = false
+        }
+        // Pill reachable: hold the pill and bubble still while the pointer is near the pill.
+        let toPill = pillRect.map { Self.distance(pointer, $0) }
+        if pillAnchor != nil, state != anchorState || (toPill ?? .infinity) > 80 {
+            pillAnchor = nil
+        } else if pillAnchor == nil, let d = toPill, d < 40 {
+            pillAnchor = pose.tip  // where the pill was last laid out
+            anchorState = state
         }
         // landing callbacks
         if !landing.isEmpty {
@@ -392,6 +439,11 @@ public final class BuddyModel: ObservableObject {
         if let r = ripple, t - r.time > 0.6 { ripple = nil }
         if let b = burstStart, t - b > 0.7 { burstStart = nil }
         pose = p
+    }
+
+    /// Distance from a point to a rect (0 inside).
+    static func distance(_ p: CGPoint, _ r: CGRect) -> CGFloat {
+        hypot(max(r.minX - p.x, 0, p.x - r.maxX), max(r.minY - p.y, 0, p.y - r.maxY))
     }
 }
 

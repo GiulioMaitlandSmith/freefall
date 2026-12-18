@@ -51,11 +51,12 @@ import Testing
     @Test func everyStatusCommandAndItsAnswer() throws {
         try fake("codex", #"echo "Logged in using an API key - sk-***"; exit 0"#)
         try fake("claude", #"[ "$1 $2" = "auth status" ] || exit 9; echo '{"loggedIn": true, "subscriptionType": "max"}'"#)
-        try fake("agy", #"[ "$1 $2" = "login --status" ] && exit 0; exit 1"#)
+        try fake("agy", "touch \(root)/agy-ran; exit 1")  // agy has no status command: never run
         let found = detect()
         #expect(found[.codex] == .apiKeyOnly)
         #expect(found[.claude] == .signedIn)
-        #expect(found[.antigravity] == .signedIn)
+        #expect(found[.antigravity] == .found)
+        #expect(!FileManager.default.fileExists(atPath: root + "/agy-ran"))
         #expect(AgentAccounts.signedIn(found) == [.claude, .antigravity])
     }
 
@@ -69,7 +70,7 @@ import Testing
         let took = Date().timeIntervalSince(start)
         #expect(found[.codex] == .timedOut)
         #expect(found[.claude] == .timedOut)
-        #expect(found[.antigravity] == .signedIn)
+        #expect(found[.antigravity] == .found)
         #expect(took < 5, "probes ran one after another or waited past the deadline: \(took) s")
     }
 
@@ -145,7 +146,9 @@ import Testing
         #expect(AgentCLI.claude.classify(exitCode: 0, output: "warning\n{\"loggedIn\": true}\n") == .signedIn)
         #expect(AgentCLI.claude.classify(exitCode: 0, output: "not json") == .unknown)
         #expect(AgentCLI.claude.classify(exitCode: 1, output: "{\"loggedIn\": true}") == .signedOut)
-        #expect(AgentCLI.antigravity.classify(exitCode: 2, output: "") == .signedOut)
+        #expect(AgentCLI.antigravity.statusArguments.isEmpty)
+        #expect(AgentAccounts.geminiPlanStatus(.found).contains("Run agy once in Terminal to sign in"))
+        #expect(AgentAccounts.geminiPlanStatus(.missing).contains("not found"))
     }
 
     @Test func claudeLeadsToAnAPIKeyNotItsPlan() {

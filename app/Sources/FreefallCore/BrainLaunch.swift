@@ -12,6 +12,8 @@ public enum BrainLaunch {
         public let keyAccount: String?  // Keychain account = env var name
         public let defaultModel: String
         public let keyHint: String  // where to get a key, plain words
+        /// Models to choose from in a menu; empty means the model is typed.
+        public var models: [String] = []
         /// Replays a fixed script without looking at the screen: dry run only.
         public var scripted: Bool { vendor == "fake" }
     }
@@ -43,6 +45,33 @@ public enum BrainLaunch {
     /// The Google AI plan through the user's own Antigravity CLI (src/freefall/providers/antigravity.py).
     public static let geminiPlanName = "Gemini plan"
 
+    /// `agy models` (Antigravity CLI 1.5.12), fastest accurate first: on Freefall-shaped
+    /// steps claude-sonnet-5-5-low got 15 of 15 right at about 2.7 s, gemini-helium-medium
+    /// 15 of 15 at about 5 s; agy's own default (gemini-4-neon-high) thought for up to 50 s.
+    public static let geminiPlanModels = [
+        "claude-sonnet-5-5-low", "gemini-helium-medium", "gemini-helium-low", "gemini-helium-high", "gemini-helium-xhigh",
+        "gemini-4-carbon-low", "gemini-4-carbon-medium", "gemini-4-carbon-high",
+        "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh",
+        "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh",
+        "claude-sonnet-5-5-medium", "claude-sonnet-5-5-high",
+        "claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5-5-high",
+    ]
+
+    /// The menu for a provider with a model list: its models, plus a saved
+    /// model that is not on the list so the menu never hides the current choice.
+    public static func modelChoices(provider name: String, current: String) -> [String] {
+        let models = provider(named: name).models
+        guard !models.isEmpty else { return [] }
+        return current.isEmpty || models.contains(current) ? models : models + [current]
+    }
+
+    /// A provider with a model list never shows "default" or an empty model:
+    /// those mean its first (default) model. Any other model is kept.
+    public static func normalizedModel(provider name: String, model: String) -> String {
+        let models = provider(named: name).models
+        return ["", "default"].contains(model) ? models.first ?? model : model
+    }
+
     public static let providers: [Provider] = [
         Provider(name: "OpenRouter", vendor: "openrouter", keyAccount: "OPENROUTER_API_KEY",
                  defaultModel: "anthropic/claude-haiku-5.5", keyHint: "One key for many models: openrouter.ai/keys"),
@@ -59,7 +88,8 @@ public enum BrainLaunch {
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
         Provider(name: geminiPlanName, vendor: "antigravity", keyAccount: nil,
-                 defaultModel: "default", keyHint: "Uses your own Antigravity CLI (run agy once), no API key. Text only: no screenshots"),
+                 defaultModel: "claude-sonnet-5-5-low", keyHint: "Uses your own Antigravity CLI (run agy once), no API key",
+                 models: geminiPlanModels),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]
@@ -73,15 +103,27 @@ public enum BrainLaunch {
     /// falls back to an offline checker without one). Other saved keys stay
     /// in the Keychain.
     public static func brainKeyAccounts(provider name: String, liveProvider: String) -> [String] {
-        let liveVendor = liveProvider.split(separator: ":").first.map { $0.lowercased() } ?? ""
-        let liveKey = ["gemini-live": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY", "gemini-duplex": "GEMINI_API_KEY",
-                       "openai-realtime": "OPENAI_API_KEY", "realtime": "OPENAI_API_KEY",
-                       "openai": "OPENAI_API_KEY"][liveVendor]
         var out: [String] = []
-        for a in [provider(named: name).keyAccount, liveKey, "OPENAI_API_KEY"].compactMap({ $0 }) where !out.contains(a) {
+        for a in [provider(named: name).keyAccount, liveKeyAccount(liveProvider), "OPENAI_API_KEY"].compactMap({ $0 }) where !out.contains(a) {
             out.append(a)
         }
         return out
+    }
+
+    /// The Keychain account the Live model needs, nil for a vendor without one.
+    public static func liveKeyAccount(_ liveProvider: String) -> String? {
+        let vendor = liveProvider.split(separator: ":").first.map { $0.lowercased() } ?? ""
+        return ["gemini-live": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY", "gemini-duplex": "GEMINI_API_KEY",
+                "openai-realtime": "OPENAI_API_KEY", "realtime": "OPENAI_API_KEY", "openai": "OPENAI_API_KEY"][vendor]
+    }
+
+    /// Why the Live switch is off, nil when its key is saved. A Gemini or
+    /// ChatGPT plan does not cover Live: it needs that company's API key.
+    public static func liveNeedsKey(_ liveProvider: String, keySaved: (String) -> Bool) -> String? {
+        guard let account = liveKeyAccount(liveProvider), !keySaved(account) else { return nil }
+        return account == "GEMINI_API_KEY"
+            ? "Needs a Gemini API key (Settings > Models). Not part of the Gemini plan."
+            : "Needs an OpenAI API key (Settings > Models). Not part of the ChatGPT plan."
     }
 
     /// A model API key the app's own environment may carry (exported in a

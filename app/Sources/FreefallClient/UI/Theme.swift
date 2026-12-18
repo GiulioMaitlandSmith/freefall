@@ -13,14 +13,19 @@ public enum Theme {
     }
 
     public enum Palette {
-        public static let canopy = dynamic(0xFF6233, 0xFF7246)
-        public static let canopyHi = dynamic(0xFF8F61, 0xFF9C73)
-        public static let canopyDeep = dynamic(0xE34A1C, 0xF0582B)
-        public static let canopySoft = dynamic(0xFF6233, 0xFF7246, la: 0.12, da: 0.16)
+        // Magenta brand. Light canopy is 5.1:1 on white (text and white-on-fill pass AA).
+        public static let canopy = dynamic(0xC92A7E, 0xE84EA3)
+        public static let canopyHi = dynamic(0xF062A8, 0xF27DB6)
+        public static let canopyDeep = dynamic(0xA8206A, 0xD63A8F)
+        public static let canopySoft = dynamic(0xC92A7E, 0xE84EA3, la: 0.12, da: 0.16)
+        /// The outline on the user's pointer: bright, read against any window behind it.
+        public static let pointer = Color(nsColor: NSColor(hex: 0xE0459B))
+        /// Listening: the pointer outline turns red while the user speaks.
+        public static let listen = dynamic(0xE5484D, 0xFF6369)
         public static let sky = dynamic(0x5E9BFF, 0x7EAFFF)
         public static let hold = dynamic(0xF2A600, 0xFFBB2E)
         public static let holdDeep = dynamic(0xD48A00, 0xE8A010)
-        public static let cutaway = dynamic(0xE3365A, 0xFF5577)
+        public static let cutaway = dynamic(0xD93036, 0xFF6369)  // a true red, apart from the magenta brand
         public static let landed = dynamic(0x1FA971, 0x38C98B)
         public static let ink = dynamic(0x15171C, 0xF3F4F7)
         public static let ink2 = dynamic(0x5A606C, 0xA4A9B5)
@@ -46,7 +51,7 @@ public enum Theme {
         }
         /// Altitude: high (cool) to horizon (warm), for onboarding art.
         public static let altitude = LinearGradient(
-            colors: [Color(nsColor: NSColor(hex: 0x8DB3EC)), Color(nsColor: NSColor(hex: 0xC9D3EA)), Color(nsColor: NSColor(hex: 0xF6C9A8)), Color(nsColor: NSColor(hex: 0xF4A27C))],
+            colors: [Color(nsColor: NSColor(hex: 0x8DB3EC)), Color(nsColor: NSColor(hex: 0xC9D3EA)), Color(nsColor: NSColor(hex: 0xF3C6DE)), Color(nsColor: NSColor(hex: 0xEC93C2))],
             startPoint: .top, endPoint: .bottom)
     }
 
@@ -61,6 +66,9 @@ public enum Theme {
         public static let caption = Font.system(size: 11, weight: .medium)
         public static let mono = Font.system(size: 11, design: .monospaced)
         public static let monoStrong = Font.system(size: 11, weight: .semibold, design: .monospaced)
+        /// Timings and counts: the UI font with even-width digits (code font is for code).
+        public static let figure = Font.system(size: 11.5, weight: .medium).monospacedDigit()
+        public static let figureStrong = Font.system(size: 12, weight: .semibold).monospacedDigit()
     }
 
     public enum Radius {
@@ -93,7 +101,9 @@ public enum Theme {
         public static let size: CGFloat = 28
         public static let tip = CGPoint(x: 3, y: 3)
         public static let tipToCenter = CGSize(width: 13, height: 13)
-        public static let restOffset = CGSize(width: 24, height: 20)
+        /// Where the companion rests: on the pointer's hotspot, drawn as an orange halo.
+        public static let restOffset = CGSize.zero
+        public static let haloSize: CGFloat = 26
         public static let breathPeriod: Double = 3.6
         public static func flightDuration(_ d: CGFloat) -> Double { min(max(Double(d) / 900, 0.55), 1.2) / speed.factor }
 

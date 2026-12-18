@@ -17,7 +17,9 @@ extension AppState {
 
     func reportFacts(now: Date = Date()) -> DiagnosticReport.Facts {
         let account = BrainLaunch.provider(named: provider).keyAccount
-        let key = account.map { keyIsSaved($0) ? "saved" : "missing" } ?? "not-needed"
+        // Whether agy (the Gemini plan) was found: a category only, never its path or account.
+        let agy = agentAccounts[.antigravity].map { "\($0)" } ?? "not checked"
+        let key = (account.map { keyIsSaved($0) ? "saved" : "missing" } ?? "not-needed") + "; agy: \(agy)"
         let brainState: String = switch status {
         case .off: "off"
         case .connecting: "connecting"

@@ -232,17 +232,23 @@ struct PopoverView: View {
 
     /// Live: always-on voice + screen session (README: Live mode).
     var liveToggle: some View {
-        HStack(spacing: 8) {
+        // Off while its key is missing (never blocks turning Live off).
+        let needsKey = state.live ? nil : BrainLaunch.liveNeedsKey(LiveProviders.forApp(state.liveProvider),
+                                                                   keySaved: state.keyIsSaved)
+        return HStack(spacing: 8) {
             Circle().fill(state.live ? P.canopy : P.ink3).frame(width: 6, height: 6)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Live").font(T.label).foregroundStyle(P.ink)
-                Text(state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts")
-                    .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
+                Text(state.live ? (state.liveDetail ?? "Listening and watching") : needsKey ?? "Talk while it watches and acts")
+                    .font(T.caption).foregroundStyle(P.ink2).lineLimit(needsKey == nil ? 1 : 2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
             Toggle("", isOn: Binding(get: { state.live }, set: { state.setLive($0) }))
                 .toggleStyle(.switch).controlSize(.small).labelsHidden()
+                .disabled(needsKey != nil)
                 .accessibilityLabel("Live mode")
+                .accessibilityHint(needsKey ?? "")
         }
     }
 
@@ -289,7 +295,7 @@ struct PopoverView: View {
                     HStack {
                         Text(t.title).font(T.headline).foregroundStyle(P.ink).lineLimit(1)
                         Spacer()
-                        Text(elapsed(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)
+                        Text(elapsed(t.duration)).font(T.figure).foregroundStyle(P.ink2)
                         Button { state.stop() } label: {
                             HStack(spacing: 4) {
                                 RoundedRectangle(cornerRadius: 1.5).fill(P.cutaway).frame(width: 7, height: 7)
@@ -297,7 +303,7 @@ struct PopoverView: View {
                             }
                             .padding(.horizontal, 7).frame(height: 22)
                             .background(Capsule().fill(P.surface))
-                            .overlay(Capsule().stroke(P.hairlineStrong, lineWidth: 0.5))
+                            .overlay(Capsule().strokeBorder(P.hairlineStrong, lineWidth: 0.5))  // inside the frame, so no edge is clipped
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Stop task")
@@ -327,9 +333,9 @@ struct PopoverView: View {
                 .foregroundStyle(s.status == .todo ? P.ink3 : P.ink).lineLimit(1)
             Spacer()
             if s.status == .waiting {
-                Text("in \(state.countdown) s").font(T.mono).foregroundStyle(P.hold)
+                Text("in \(state.countdown) s").font(T.figure).foregroundStyle(P.hold)
             } else if s.totalMs > 0 {
-                Text(String(format: "%.1f s", s.totalMs / 1000)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
+                Text(String(format: "%.1f s", s.totalMs / 1000)).font(T.figure).foregroundStyle(P.ink3)
             }
         }
         .frame(height: 24)
@@ -348,7 +354,7 @@ struct PopoverView: View {
                     StepGlyph(status: t.landed ? .done : .failed)
                     Text(t.title).font(T.body).foregroundStyle(P.ink).lineLimit(1).truncationMode(.middle)
                     Spacer()
-                    Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
+                    Text(formatDuration(t.duration)).font(T.figure).foregroundStyle(P.ink3)
                     Text(ago(t.started)).font(T.caption).foregroundStyle(P.ink3).frame(width: 34, alignment: .trailing)
                 }
                 .frame(height: 26)

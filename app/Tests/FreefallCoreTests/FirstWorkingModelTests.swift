@@ -54,6 +54,15 @@ import Testing
         #expect(pick(keys(), .unchecked) == "fake:demo")
     }
 
+    @Test func aFoundAntigravityCLIComesAfterTheChatGPTPlan() {
+        func first(_ c: ChatGPTPlan.SignIn) -> String {
+            let p = ModelChoice.firstWorking(keySaved: keys(), chatgpt: c, geminiPlan: true, ollamaModels: [], picks: picks)
+            return BrainLaunch.spec(provider: p.provider, model: p.model)
+        }
+        #expect(first(.chatgpt) == "chatgpt:default")
+        #expect(first(.missing) == "antigravity:claude-sonnet-5-5-low")
+    }
+
     @Test func withoutAPicksFileTheStaticDefaultsHold() {
         let p = ModelChoice.firstWorking(keySaved: keys("OPENROUTER_API_KEY"), chatgpt: .signedOut, ollamaModels: [],
                                          picks: .empty)

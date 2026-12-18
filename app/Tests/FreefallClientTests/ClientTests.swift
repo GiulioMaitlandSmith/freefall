@@ -1,8 +1,10 @@
+import AppKit
 import ApplicationServices
 import AVFoundation
 import CoreGraphics
 import Foundation
 import Security
+import SwiftUI
 import Testing
 @testable import FreefallClient
 @testable import FreefallCore
@@ -957,6 +959,135 @@ import Testing
         #expect(b.visible(at: 11.0) == b.text.count)
         #expect(b.opacity(at: 11.0) == 1)
         #expect(b.expired(at: 20))
+    }
+
+    @Test func whatTheUserSaidFadesAfterTheyStop() {
+        let heard = BuddyModel.Bubble(text: "open Vivaldi", style: .transcript, start: 10)
+        #expect(heard.visible(at: 10) == heard.text.count)  // shown whole, no type-on
+        #expect(heard.opacity(at: 11.9) == 1 && !heard.expired(at: 11.9))
+        #expect(heard.opacity(at: 12.1) < 1)
+        #expect(heard.expired(at: 13))
+    }
+
+    @Test func theHaloGlidesHomeLatchesOnThePointerAndAFlightUnlatchesIt() {
+        let m = BuddyModel()
+        let pointer = CGPoint(x: 400, y: 300)
+        let t = BuddyModel.now
+        m.fly(to: CGPoint(x: 100, y: 100))
+        m.advance(pointer: pointer, now: t + 3)  // landed far from the pointer
+        guard !Theme.Motion.reduce else {
+            m.advance(pointer: pointer, now: t + 3.02)
+            #expect(m.pose.atPointer && m.pose.tip == pointer)  // no glide: straight onto the pointer
+            return
+        }
+        #expect(m.pose.tip == CGPoint(x: 100, y: 100) && !m.pose.atPointer)
+        m.advance(pointer: pointer, now: t + 3 + 1.0 / 60)
+        #expect(!m.pose.atPointer && hypot(m.pose.tip.x - 100, m.pose.tip.y - 100) < 40)  // a glide, not a jump
+        for i in 2...180 { m.advance(pointer: pointer, now: t + 3 + Double(i) / 60) }
+        #expect(m.pose.atPointer && m.pose.tip == pointer)
+        let moved = CGPoint(x: 900, y: 700)
+        m.advance(pointer: moved, now: t + 6.1)
+        #expect(m.pose.atPointer && m.pose.tip == moved)  // latched: no lag, however far the pointer moves
+        m.fly(to: CGPoint(x: 100, y: 100))
+        #expect(!m.latched)
+        m.advance(pointer: moved, now: BuddyModel.now + 0.1)
+        #expect(!m.pose.atPointer)
+    }
+
+    @Test func thePointerOutlineColourAndWidthFollowTheState() {
+        func s(_ st: BuddyState, mic: Double = 0, burst: Double? = nil, reduce: Bool = false, contrast: Bool = false) -> (Color, CGFloat, Bool) {
+            let r = CursorOutline.style(state: st, micLevel: mic, burstAge: burst, reduceMotion: reduce, increaseContrast: contrast)
+            return (r.color, r.width, r.running)
+        }
+        #expect(s(.idle) == (Theme.Palette.pointer, 2, false))
+        #expect(s(.listening, mic: 0) == (Theme.Palette.listen, 2, false))
+        #expect(s(.listening, mic: 1) == (Theme.Palette.listen, 5, false))
+        #expect(s(.listening, mic: 3).1 == 5)  // clamped
+        #expect(s(.listening, mic: 1, reduce: true).1 == 3)  // Reduce Motion: no wobble
+        #expect(s(.thinking) == (Theme.Palette.pointer, 2, true) && s(.working).2)
+        #expect(s(.waiting).0 == Theme.Palette.hold && s(.paused).0 == Theme.Palette.hold)
+        #expect(s(.error).0 == Theme.Palette.cutaway)
+        #expect(s(.done, burst: 0) == (Theme.Palette.landed, 5, false))  // the flash starts thick
+        #expect(s(.done, burst: 0.35).1 < 5 && s(.done, burst: 0.35).1 > 2)
+        #expect(s(.done, burst: 0.8) == (Theme.Palette.pointer, 2, false))  // then magenta again
+        #expect(s(.idle, contrast: true).1 == 3 && s(.listening, mic: 1, contrast: true).1 == 6)
+    }
+
+    @Test func thePointerShapeRepublishesOnlyWhenTheCursorChanges() throws {
+        func img(_ w: CGFloat) -> NSImage {
+            NSImage(size: NSSize(width: 20, height: 30), flipped: true) { _ in
+                NSColor.black.setFill()
+                NSRect(x: 0, y: 0, width: w, height: 20).fill()
+                return true
+            }
+        }
+        let a = try #require(PointerShape(image: img(8), hotSpot: CGPoint(x: 1, y: 1)))
+        let same = try #require(PointerShape(image: img(8), hotSpot: CGPoint(x: 1, y: 1)))
+        let wider = try #require(PointerShape(image: img(12), hotSpot: CGPoint(x: 1, y: 1)))
+        let moved = try #require(PointerShape(image: img(8), hotSpot: CGPoint(x: 4, y: 1)))
+        #expect(a == same && a != wider && a != moved)
+        let big = try #require(PointerShape(image: img(8), hotSpot: CGPoint(x: 1, y: 1), scale: 2))
+        #expect(big.size == CGSize(width: 40, height: 60) && big.hotSpot == CGPoint(x: 2, y: 2) && big != a)
+        #expect(a.hotSpotToCenter == CGSize(width: 9, height: 14))
+        let m = BuddyModel()
+        #expect(m.pointerShape == .arrow)
+        #expect(m.setPointerShape(a))
+        #expect(!m.setPointerShape(same))  // nothing new: no republish
+        #expect(m.setPointerShape(wider) && m.pointerShape == wider)
+    }
+
+    @Test func aFlightToWhereTheCompanionAlreadyIsRunsAtOnce() {
+        guard !Theme.Motion.reduce else { return }
+        let m = BuddyModel()
+        let near = CGPoint(x: m.pose.tip.x + 2, y: m.pose.tip.y)
+        var ran = false
+        m.fly(to: near) { ran = true }
+        #expect(ran && m.flight == nil && m.pose.tip == near)
+        #expect(m.ripple?.point == near)
+        let quiet = BuddyModel()
+        quiet.preview(to: quiet.pose.tip)
+        #expect(quiet.flight == nil && quiet.ripple == nil && quiet.previewing)  // a preview clicks nothing
+    }
+
+    @Test func anErrorOrDonePillOutlastsTheBrainsNextIdleLabel() {
+        let m = BuddyModel()
+        m.showError("Speech failed")
+        m.setLabel("Idle")  // what the brain's Listening becomes with the microphone closed
+        #expect(m.state == .error && m.labelText == "Speech failed")
+        m.set(state: .done)
+        m.setLabel("Idle")
+        #expect(m.state == .done)
+        m.advance(pointer: .zero, now: BuddyModel.now + 5)  // the reset timer still clears it
+        #expect(m.state == .idle)
+        m.setLabel("Idle")
+        #expect(m.state == .idle)
+    }
+
+    @Test func thePillHoldsStillWhileThePointerHeadsForIt() {
+        let m = BuddyModel()
+        m.set(state: .listening)
+        let t = BuddyModel.now
+        m.advance(pointer: CGPoint(x: 400, y: 300), now: t)
+        let held = m.pose.tip
+        m.pillRect = CGRect(x: 360, y: 323, width: 80, height: 28)
+        m.advance(pointer: CGPoint(x: 400, y: 310), now: t + 0.02)
+        #expect(m.pillAnchor == held)
+        m.advance(pointer: CGPoint(x: 400, y: 330), now: t + 0.04)  // on the pill: it stays
+        #expect(m.pillAnchor == held)
+        m.advance(pointer: CGPoint(x: 400, y: 500), now: t + 0.06)  // well away: it follows again
+        #expect(m.pillAnchor == nil)
+    }
+
+    @Test func bubbleAndPillStayOnScreen() {
+        let screen = CGSize(width: 1000, height: 800)
+        let bubble = CGSize(width: 264, height: 140)
+        #expect(OverlayRootView.clamped(CGPoint(x: 500, y: 400), size: bubble, in: screen) == CGPoint(x: 500, y: 400))
+        #expect(OverlayRootView.clamped(CGPoint(x: 990, y: 5), size: bubble, in: screen) == CGPoint(x: 860, y: 78))
+        let pill = CGSize(width: 120, height: 28)
+        #expect(OverlayRootView.pillCenter(under: CGPoint(x: 500, y: 400), pill: pill, screen: screen) == CGPoint(x: 500, y: 437))
+        // Near the bottom edge it goes above the pointer.
+        #expect(OverlayRootView.pillCenter(under: CGPoint(x: 500, y: 790), pill: pill, screen: screen) == CGPoint(x: 500, y: 753))
+        #expect(OverlayRootView.pillCenter(under: CGPoint(x: 2, y: 400), pill: pill, screen: screen).x == 68)
     }
 
     @Test func keyboardLayoutResolvesNamedKeysToFixedCodes() {

@@ -36,7 +36,8 @@ extension AppState {
     /// (the Demo model, or a provider with no key): the ChatGPT plan when the
     /// Codex CLI is signed in, else a provider whose key is saved, else Settings.
     var modelOffer: ModelChoice.Offer? {
-        ModelChoice.offer(provider: provider, chatgpt: chatgptSignIn, keySaved: keyIsSaved)
+        ModelChoice.offer(provider: provider, chatgpt: chatgptSignIn,
+                          geminiPlan: agentAccounts[.antigravity]?.signedIn == true, keySaved: keyIsSaved)
     }
 
     /// The offer's button. Returns false when there is nothing to switch to
@@ -237,7 +238,7 @@ extension AppState {
     }
 
     /// Onboarding's agent page: run every agent CLI's own status command at
-    /// once (`codex login status`, `claude auth status`, `agy login --status`),
+    /// once (`codex login status`, `claude auth status`; agy is only looked for),
     /// each with its own deadline. Only categories are kept; no credential
     /// file of any of them is opened. Codex's answer also updates the ChatGPT plan state.
     func checkAgentAccounts() {

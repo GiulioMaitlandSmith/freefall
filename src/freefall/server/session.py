@@ -51,7 +51,7 @@ MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Planners with a local process to start before the first request (Codex's
 # app-server). HTTP providers already reuse one pooled connection.
-WARM_VENDORS = {"chatgpt", "codex"}
+WARM_VENDORS = {"chatgpt", "codex", "antigravity", "agy"}
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
@@ -687,10 +687,16 @@ class Session:
                 fallback=True,
             )
         except SpeechOff:
-            # public #1220: a local planner sends no voice to a hosted service.
+            # public #1220: a local planner sends no voice to a hosted service;
+            # otherwise speech to text had no key (cli.serve_notes, public #1250).
+            try:
+                local = egress.is_local("provider", self.cfg.provider, self.cfg)
+            except Exception:
+                local = False
+            why = "Your model runs on this computer" if local else "No OpenAI key is saved for speech to text"
             await self.audio_error(
                 _fit("Pick a speech model in Settings > Voice.", "Voice is off. See Settings."),
-                "Your model runs on this computer, so push to talk does not send your voice to a hosted "
+                f"{why}, so push to talk does not send your voice to a hosted "
                 "speech service. Pick a speech model on this computer in Settings > Voice, or set stt to "
                 "choose one. Nothing was sent. You can still type.",
                 fallback=True,

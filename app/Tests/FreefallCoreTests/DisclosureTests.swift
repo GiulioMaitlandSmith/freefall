@@ -232,6 +232,12 @@ import Testing
             == ["OpenRouter (Anthropic model)", "Google", "OpenAI"])
         #expect(Disclosure.plannerName(provider: "OpenRouter", model: "someone-new/model") == "OpenRouter")
         #expect(Disclosure.plannerName(provider: "OpenAI", model: "gpt-6-luna") == "OpenAI")
+        let plan = BrainLaunch.geminiPlanName  // agy passes a Claude model on to Anthropic
+        #expect(Disclosure.plannerName(provider: plan, model: "claude-sonnet-5-5-low") == "Google (Anthropic model)")
+        #expect(Disclosure.plannerName(provider: plan, model: "default") == "Google (Anthropic model)")
+        #expect(Disclosure.plannerName(provider: plan, model: "gemini-helium-low") == "Google")
+        #expect(Disclosure.recipient(spec: "antigravity:claude-opus-5-5-high") == "Google (Anthropic model)")
+        #expect(Disclosure.recipient(spec: "agy:gemini-4-neon-high") == "Google")
         #expect(Disclosure.plannerName(provider: "Local", model: "qwen/qwen2.5vl") == nil)  // stays on the Mac
         #expect(Disclosure.firstRun(recipients: ["OpenRouter (Google model)", "OpenAI"])
             == "Freefall sends your screen, your voice and the text of the app you are using to OpenRouter (Google model) and OpenAI, while it is running.")

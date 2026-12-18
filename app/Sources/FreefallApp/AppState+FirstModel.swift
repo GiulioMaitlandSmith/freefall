@@ -31,6 +31,7 @@ extension AppState {
             guard remaining == 0, let self else { return }
             if self.providerPickedForMe {  // the user may have chosen meanwhile
                 self.applyFirstModel(ModelChoice.firstWorking(keySaved: self.keyIsSaved, chatgpt: self.chatgptSignIn,
+                                                              geminiPlan: self.agentAccounts[.antigravity]?.signedIn == true,
                                                               ollamaModels: pulled))
             }
             done()

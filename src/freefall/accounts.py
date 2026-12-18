@@ -1,7 +1,9 @@
 """Agent CLIs signed in on this computer ("Signed in on this Mac").
 
 Runs each CLI's own status command, all at once, each with its own
-deadline: `codex login status`, `claude auth status`, `agy login --status`.
+deadline: `codex login status`, `claude auth status`. agy (1.5) has no
+status command, so a trusted agy that was found counts as usable ("found");
+the provider reports a sign-in problem on first use.
 Same boundary as the ChatGPT plan provider (providers/chatgpt.py):
 
 - The CLI is found in the usual install folders, then absolute PATH folders
@@ -13,7 +15,7 @@ Same boundary as the ChatGPT plan provider (providers/chatgpt.py):
   dropped (it can hold an email address or a masked key).
 
 A ChatGPT sign-in is used as a model with `chatgpt:`, an Antigravity sign-in
-with `antigravity:` (text only, no screenshots). Anthropic's
+with `antigravity:`. Anthropic's
 terms do not let other apps route requests through a Claude Free, Pro, Max or
 Ultra plan, so a signed-in Claude Code leads to an Anthropic API key instead.
 Kept in step with
@@ -36,8 +38,9 @@ from .providers import chatgpt
 TIMEOUT = 5.0  # seconds per status command
 LIMIT = 64 * 1024  # bytes of output read, at most
 
-SIGNED_IN, API_KEY_ONLY, SIGNED_OUT, UNKNOWN, TIMED_OUT, MISSING = (
+SIGNED_IN, FOUND, API_KEY_ONLY, SIGNED_OUT, UNKNOWN, TIMED_OUT, MISSING = (
     "signed-in",
+    "found",
     "api-key-only",
     "signed-out",
     "unknown",
@@ -71,15 +74,11 @@ def _classify_claude(code: int, text: str) -> str:
     return SIGNED_IN if logged_in else SIGNED_OUT
 
 
-def _classify_exit(code: int, text: str) -> str:
-    return SIGNED_IN if code == 0 else SIGNED_OUT
-
-
 @dataclass(frozen=True)
 class AgentCLI:
     id: str
     binary: str
-    args: tuple[str, ...]
+    args: tuple[str, ...]  # empty: no status command, found is enough
     account: str  # what the account is called
     route: str  # what using it means in Freefall
     classify: Callable[[int, str], str]
@@ -98,10 +97,10 @@ CLIS = (
     AgentCLI(
         "antigravity",
         "agy",
-        ("login", "--status"),
+        (),
         "Antigravity",
-        "provider antigravity: (no API key; text only, no screenshots)",
-        _classify_exit,
+        "provider antigravity: (no API key)",
+        lambda code, text: FOUND,
     ),
 )
 
@@ -161,12 +160,14 @@ def run_status(argv: list[str], env: dict[str, str], cwd: str, timeout: float = 
 
 
 def check(cli: AgentCLI, env: dict[str, str] | None = None, home: Path | None = None, timeout: float = TIMEOUT) -> str:
-    """One CLI's category: signed-in, api-key-only, signed-out, unknown, timed-out or missing."""
+    """One CLI's category: signed-in, found, api-key-only, signed-out, unknown, timed-out or missing."""
     env = dict(os.environ if env is None else env)
     home = home or Path.home()
     exe = find(cli, env, home)
     if not exe:
         return MISSING
+    if not cli.args:
+        return FOUND
     child = chatgpt.child_env(exe, env, home)
     child.update({k: env[k] for k in _CONFIG_VARS if k in env})
     r = run_status([exe, *cli.args], child, str(home), timeout)
@@ -198,6 +199,7 @@ def summary(found: dict[str, str]) -> list[str]:
     """Plain lines for `freefall doctor`: what is signed in and what Freefall does with it."""
     words = {
         SIGNED_IN: "signed in",
+        FOUND: "found; sign-in checked on first use",
         API_KEY_ONLY: "signed in with an API key",
         SIGNED_OUT: "not signed in",
         UNKNOWN: "sign-in state unknown",
@@ -208,7 +210,7 @@ def summary(found: dict[str, str]) -> list[str]:
     for c in CLIS:
         state = found.get(c.id, MISSING)
         line = f"{c.account} ({c.binary}): {words[state]}"
-        if state == SIGNED_IN:
+        if state in (SIGNED_IN, FOUND):
             line += f"; use {c.route}"
         lines.append(line)
     return lines

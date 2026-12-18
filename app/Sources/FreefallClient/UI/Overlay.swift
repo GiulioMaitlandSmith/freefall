@@ -68,7 +68,10 @@ struct OverlayRootView: View {
     var body: some View {
         let pose = model.pose
         let tip = local(pose.tip)
-        let center = CGPoint(x: tip.x + Theme.Buddy.tipToCenter.width, y: tip.y + Theme.Buddy.tipToCenter.height)
+        let anchor = local(model.pillAnchor ?? pose.tip)  // held still while the pointer heads for the pill
+        // On the pointer the hotspot is the centre; the drop's body sits beside its tip.
+        let center = pose.atPointer ? anchor
+            : CGPoint(x: anchor.x + Theme.Buddy.tipToCenter.width, y: anchor.y + Theme.Buddy.tipToCenter.height)
         let onThisScreen = CGRect(origin: .zero, size: size).insetBy(dx: -60, dy: -60).contains(tip)
         ZStack(alignment: .topLeading) {
             Color.clear
@@ -93,29 +96,44 @@ struct OverlayRootView: View {
                     .allowsHitTesting(false)
             }
             if model.visible && onThisScreen {
-                BuddyView(state: model.state, micLevel: model.micLevel, time: pose.time, breath: pose.breath,
-                          burst: model.burstStart.map { pose.time - $0 })
-                    .scaleEffect(pose.scale, anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
-                    .rotationEffect(.degrees(pose.tilt), anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
-                    .position(x: tip.x - 3 + 14 + pose.shake, y: tip.y - 3 + 14)
-                    .allowsHitTesting(false)
+                Group {
+                    if pose.atPointer {  // resting with the user: an outline round their own pointer
+                        let shape = model.pointerShape
+                        CursorOutline(state: model.state, shape: shape, micLevel: model.micLevel, time: pose.time,
+                                      burst: model.burstStart.map { pose.time - $0 })
+                            .position(x: tip.x + shape.hotSpotToCenter.width + pose.shake, y: tip.y + shape.hotSpotToCenter.height)
+                            .transition(Theme.Motion.reduce ? AnyTransition.opacity : .opacity.combined(with: .scale(scale: 0.6)))
+                    } else {  // acting on its own: the drop that flies to targets
+                        BuddyView(state: model.state, micLevel: model.micLevel, time: pose.time, breath: pose.breath,
+                                  burst: model.burstStart.map { pose.time - $0 })
+                            .scaleEffect(pose.scale, anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
+                            .rotationEffect(.degrees(pose.tilt), anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
+                            .position(x: tip.x - 3 + 14 + pose.shake, y: tip.y - 3 + 14)
+                            .transition(.opacity)
+                    }
+                }
+                .animation(.easeOut(duration: Theme.Duration.fast), value: pose.atPointer)
+                .allowsHitTesting(false)
                 if let b = model.bubble {
-                    let flip = center.x + 24 + 240 > size.width
                     let w: CGFloat = 264, h: CGFloat = 140
-                    // Tail tip sits 16 pt from the body centre (bubble edge 24 pt).
-                    let x = flip ? center.x - 16 - w / 2 : center.x + 16 + w / 2
+                    // Tail tip 16 pt from the body centre; on the pointer 22 pt right and 10 down, clear of the arrow.
+                    let gap: CGFloat = pose.atPointer ? 22 : 16
+                    let flip = center.x + gap + w > size.width
+                    let x = flip ? center.x - gap - w / 2 : center.x + gap + w / 2
                     SpeechBubble(bubble: b, time: pose.time, tailOnLeft: !flip)
                         .frame(width: w, height: h, alignment: flip ? .trailing : .leading)
-                        .position(x: x, y: center.y)
+                        .position(Self.clamped(CGPoint(x: x, y: pose.atPointer ? center.y + 10 : center.y),
+                                               size: CGSize(width: w, height: h), in: size))
+                        .animation(anchorGlide, value: model.pillAnchor)
                         .allowsHitTesting(false)
                 }
-                // Pill: centred on the body centre, its centre 22 pt + half height below it.
                 PillContent(model: model, time: pose.time)
                     .background(GeometryReader { g in
                         Color.clear.preference(key: PillFrameKey.self, value: g.frame(in: .named("overlay")))
                     })
                     .frame(width: 600, height: 60)
-                    .position(x: center.x, y: center.y + Theme.Buddy.pillGap + 15)
+                    .position(Self.pillCenter(under: center, pill: model.pillRect?.size ?? .zero, screen: size))
+                    .animation(anchorGlide, value: model.pillAnchor)  // catch up with the pointer: a glide, not a jump
             }
         }
         .coordinateSpace(name: "overlay")
@@ -124,6 +142,21 @@ struct OverlayRootView: View {
             model.pillRect = r.isNull ? nil : r.offsetBy(dx: origin.x, dy: origin.y)
         }
         .accessibilityHidden(model.confirm == nil)
+    }
+
+    var anchorGlide: Animation? { Theme.Motion.reduce ? nil : .easeOut(duration: Theme.Duration.base) }
+
+    /// Centre for a box of `size` at `c`, kept `margin` inside the screen.
+    static func clamped(_ c: CGPoint, size box: CGSize, in screen: CGSize, margin: CGFloat = 8) -> CGPoint {
+        CGPoint(x: min(max(c.x, margin + box.width / 2), screen.width - margin - box.width / 2),
+                y: min(max(c.y, margin + box.height / 2), screen.height - margin - box.height / 2))
+    }
+
+    /// The pill's centre: `pillGap` + 15 pt below `c`, above it near the bottom edge, kept on screen.
+    static func pillCenter(under c: CGPoint, pill: CGSize, screen: CGSize) -> CGPoint {
+        let drop = Theme.Buddy.pillGap + 15
+        let fits = c.y + drop + pill.height / 2 + 8 <= screen.height
+        return clamped(CGPoint(x: c.x, y: fits ? c.y + drop : c.y - drop), size: pill, in: screen)
     }
 }
 
@@ -225,6 +258,7 @@ public final class OverlayController {
     var panels: [OverlayPanel] = []
     var timer: Timer?
     var observer: NSObjectProtocol?
+    var frame = 0
 
     public init(model: BuddyModel = BuddyModel()) {
         self.model = model
@@ -289,6 +323,9 @@ public final class OverlayController {
         let pointer = Displays.pointer
         model.advance(pointer: pointer)
         drawing.step(pointer: pointer, now: model.pose.time)
+        frame &+= 1
+        // The cursor's look at 10 Hz, only while the outline is on it.
+        if frame % 6 == 0, model.pose.atPointer, let s = PointerShape.current() { model.setPointerShape(s) }
         // Clicks pass through except over a pill.
         let pill = model.pillRect?.insetBy(dx: -2, dy: -2)
         // The pill takes clicks once the pointer reaches it, so drive mode

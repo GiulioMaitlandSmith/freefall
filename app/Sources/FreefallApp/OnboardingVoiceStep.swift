@@ -156,7 +156,9 @@ extension OnboardingView {
                 .frame(width: 22).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Cloud").font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
-                Text("No download. Your voice goes with your request, to the companies you agreed to.")
+                Text(state.keyIsSaved("OPENAI_API_KEY")
+                     ? "No download. Your voice goes with your request, to the companies you agreed to."
+                     : "With no OpenAI key, push-to-talk uses Apple's on-device speech: no key, and your voice stays on this Mac. Cloud speech to text needs an OpenAI key.")
                     .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)

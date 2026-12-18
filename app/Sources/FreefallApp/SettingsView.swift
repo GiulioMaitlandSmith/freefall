@@ -131,7 +131,7 @@ struct SettingsView: View {
             }
             Stepper(value: $state.countdown, in: 1...10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
+                    HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").font(T.figure).foregroundStyle(P.ink2) }
                     Text("How long a confirmation waits. If you don't choose Now, Freefall does not do it.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
@@ -180,11 +180,23 @@ struct SettingsView: View {
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
-                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
-                        .onSubmit { state.brainSettingsChanged() }
+                    let current = BrainLaunch.normalizedModel(provider: state.provider, model: state.model)
+                    let choices = BrainLaunch.modelChoices(provider: state.provider, current: current)
+                    if choices.isEmpty {
+                        TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
+                            .onSubmit { state.brainSettingsChanged() }
+                    } else {
+                        Picker("", selection: Binding(get: { current }, set: { model in
+                            state.model = model
+                            state.brainSettingsChanged()
+                        })) {
+                            ForEach(choices, id: \.self) { Text($0).font(T.mono).tag($0) }
+                        }.labelsHidden().frame(width: 200)
+                    }
                 }
             }
             ModelPicksNote(provider: state.provider, model: state.model)
+            if state.provider == BrainLaunch.geminiPlanName { GeminiPlanRow(state: state) }
             ChatGPTPlanRow(state: state)
         }
     }
@@ -568,5 +580,21 @@ struct SettingsView: View {
                 Text(DiagnosticReport.contents).font(T.callout).foregroundStyle(P.ink2)
             }
         }
+    }
+}
+
+/// The Gemini plan's agy, one line: found or not, and how to sign in.
+struct GeminiPlanRow: View {
+    @ObservedObject var state: AppState
+
+    var body: some View {
+        let found = state.agentAccounts[.antigravity]?.signedIn == true
+        HStack(spacing: 6) {
+            Image(systemName: found ? "checkmark.circle.fill" : "info.circle")
+                .foregroundStyle(found ? P.landed : P.ink3).font(.system(size: 11))
+            Text(AgentAccounts.geminiPlanStatus(state.agentAccounts[.antigravity])).font(T.caption).foregroundStyle(P.ink3)
+            Button("Check again") { state.checkAgentAccounts() }.buttonStyle(LinkButton())
+        }
+        .onAppear { if state.agentAccounts.isEmpty { state.checkAgentAccounts() } }
     }
 }

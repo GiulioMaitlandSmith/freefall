@@ -14,7 +14,7 @@ public enum Disclosure {
         case "chatgpt", "codex": return "OpenAI"  // ChatGPT plan: screenshots go to OpenAI through the Codex CLI
         case "anthropic", "claude": return "Anthropic"
         case "gemini", "google", "gemini-live", "gemini-duplex", "gemini-computer-use": return "Google"
-        case "antigravity", "agy": return "Google"  // Gemini plan: prompt text goes to Google through the Antigravity CLI
+        case "antigravity", "agy": return "Google"  // Gemini plan: screenshots go to Google through the Antigravity CLI
         case "deepseek": return "DeepSeek"
         case "dashscope", "qwen", "qwen-omni": return "Alibaba Cloud"
         case "vercel": return "Vercel"
@@ -46,11 +46,23 @@ public enum Disclosure {
         }
     }
 
+    /// The model's company when the vendor passes the request on: a routed
+    /// id's prefix, or a Claude model the Antigravity CLI sends to Anthropic
+    /// through Google ("" and "default" are its first model, a Claude one).
+    static func routedCompany(vendor: String, model: String) -> String? {
+        if ["antigravity", "agy"].contains(vendor.lowercased()),
+           BrainLaunch.normalizedModel(provider: BrainLaunch.geminiPlanName, model: model).lowercased().hasPrefix("claude-") {
+            return "Anthropic"
+        }
+        return modelCompany(model)
+    }
+
     /// The planner's recipient as people read it: "OpenAI", or for a router
     /// that passes the request on, "OpenRouter (Google model)".
     public static func plannerName(provider: String, model: String?) -> String? {
-        guard let company = company(vendor: BrainLaunch.provider(named: provider).vendor) else { return nil }
-        guard let model, let routed = modelCompany(model), routed != company else { return company }
+        let vendor = BrainLaunch.provider(named: provider).vendor
+        guard let company = company(vendor: vendor) else { return nil }
+        guard let model, let routed = routedCompany(vendor: vendor, model: model), routed != company else { return company }
         return "\(company) (\(routed) model)"
     }
 
@@ -86,7 +98,7 @@ public enum Disclosure {
         if vendor == "jev" || vendor == "typesafe", rest.lowercased().hasPrefix("openrouter:") { return "OpenRouter" }
         if let label = selfHosted[vendor] { return remoteServer(baseURL: baseURL(vendor), label: label) }
         guard let company = company(vendor: vendor) else { return vendor }
-        if let routed = modelCompany(rest), routed != company { return "\(company) (\(routed) model)" }
+        if let routed = routedCompany(vendor: vendor, model: rest), routed != company { return "\(company) (\(routed) model)" }
         return company
     }
 

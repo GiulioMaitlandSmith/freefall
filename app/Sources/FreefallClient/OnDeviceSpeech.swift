@@ -35,8 +35,10 @@ public enum SpeechFallback {
 
     public static let order: [Path] = [.configured, .downloadedLocal, .appleOnDevice, .setUp]
 
-    /// Said once per session the first time Apple's speech is used.
-    public static let notice = "Using Apple's on-device speech until your speech setting works (Settings > Voice)."
+    /// Logged once per install the first time Apple's speech is used.
+    public static let notice = "Transcribed on this Mac with Apple speech (no OpenAI key needed)."
+    /// Longest wait for Apple's recognizer, so Thinking never stays forever.
+    public static let timeout: Double = 10
 
     /// The most audio kept for the fallback: the brain's own cap (120 s at
     /// 24 kHz PCM16).
@@ -59,6 +61,7 @@ public enum OnDeviceSpeechError: Error, Equatable {
     case notOnDevice
     case noAudio
     case nothingHeard
+    case timedOut
 }
 
 /// The real recognizer. Tests use a fake: nothing here touches the microphone,
@@ -113,7 +116,7 @@ public final class AppleOnDeviceSpeech: OnDeviceRecognizer {
         request.endAudio()
         let once = Once()
         return try await withCheckedThrowingContinuation { c in
-            _ = recognizer.recognitionTask(with: request) { result, error in
+            let task = recognizer.recognitionTask(with: request) { result, error in
                 if let error {
                     if once.take() { c.resume(throwing: error) }
                 } else if let result, result.isFinal {
@@ -121,6 +124,13 @@ public final class AppleOnDeviceSpeech: OnDeviceRecognizer {
                     if once.take() {
                         if text.isEmpty { c.resume(throwing: OnDeviceSpeechError.nothingHeard) } else { c.resume(returning: text) }
                     }
+                }
+            }
+            Task {  // races the recognizer: whichever comes first resumes
+                try? await Task.sleep(nanoseconds: UInt64(SpeechFallback.timeout * 1_000_000_000))
+                if once.take() {
+                    task.cancel()
+                    c.resume(throwing: OnDeviceSpeechError.timedOut)
                 }
             }
         }

@@ -16,6 +16,28 @@ import Testing
         #expect(BrainLaunch.provider(named: "Demo").keyAccount == nil)
     }
 
+    @Test func geminiPlanModelsComeFromAMenu() {
+        let plan = BrainLaunch.geminiPlanName
+        #expect(BrainLaunch.spec(provider: plan, model: "") == "antigravity:claude-sonnet-5-5-low")
+        #expect(BrainLaunch.modelChoices(provider: plan, current: "gemini-helium-medium").first == "claude-sonnet-5-5-low")
+        #expect(BrainLaunch.modelChoices(provider: plan, current: "") == BrainLaunch.geminiPlanModels)
+        #expect(BrainLaunch.modelChoices(provider: plan, current: "my-model").last == "my-model")  // never hidden
+        #expect(BrainLaunch.modelChoices(provider: "OpenAI", current: "gpt-6-luna").isEmpty)  // typed, as before
+        #expect(BrainLaunch.normalizedModel(provider: plan, model: "default") == "claude-sonnet-5-5-low")
+        #expect(BrainLaunch.normalizedModel(provider: plan, model: "") == "claude-sonnet-5-5-low")
+        #expect(BrainLaunch.normalizedModel(provider: plan, model: "gemini-helium-low") == "gemini-helium-low")
+        #expect(BrainLaunch.normalizedModel(provider: ChatGPTPlan.providerName, model: "default") == "default")
+        #expect(ModelChoice.preselectedModel(provider: plan) == "claude-sonnet-5-5-low")
+    }
+
+    @Test func liveSaysWhichKeyItNeeds() {
+        let none: (String) -> Bool = { _ in false }
+        #expect(BrainLaunch.liveNeedsKey("gemini-live:gemini-4-live", keySaved: none)
+            == "Needs a Gemini API key (Settings > Models). Not part of the Gemini plan.")
+        #expect(BrainLaunch.liveNeedsKey("openai-realtime:gpt-realtime", keySaved: none)?.contains("OpenAI API key") == true)
+        #expect(BrainLaunch.liveNeedsKey("gemini-live:gemini-4-live", keySaved: { $0 == "GEMINI_API_KEY" }) == nil)
+    }
+
     @Test func brainGetsTheSelectedProvidersKeyNotEveryKey() {
         #expect(BrainLaunch.brainKeyAccounts(provider: "OpenRouter", liveProvider: "gemini-live:gemini-4-live")
             == ["OPENROUTER_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"])

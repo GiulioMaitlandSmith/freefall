@@ -156,7 +156,7 @@ struct SpeechRecognitionSection: View {
                         .disabled(models.working != nil || models.needsRuntime)
                 case .downloading(let p):
                     ProgressView(value: p).frame(width: 110)
-                    Text("\(Int(p * 100)) %").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)
+                    Text("\(Int(p * 100)) %").font(T.figure).foregroundStyle(P.ink2)
                     Button("Cancel") { models.cancel() }
                 case .ready:
                     if state.speechModel == m.id { Text("In use").font(T.caption).foregroundStyle(P.landed) }
@@ -174,8 +174,11 @@ struct SpeechRecognitionSection: View {
     }
 
     var note: String {
-        state.speechModel.isEmpty
+        if !state.speechModel.isEmpty {
+            return "Used for the talk keys. Your voice stays on this Mac; the text of what you say still goes to your model. Live mode stays off while a model here is in use, because it streams your voice to its model."
+        }
+        return state.keyIsSaved("OPENAI_API_KEY")
             ? "Your voice goes to a cloud service. Download a model below (from Hugging Face) to transcribe on this Mac instead, with no key."
-            : "Used for the talk keys. Your voice stays on this Mac; the text of what you say still goes to your model. Live mode stays off while a model here is in use, because it streams your voice to its model."
+            : "With no OpenAI key, push-to-talk uses Apple's on-device speech: no key, and your voice stays on this Mac. Cloud speech to text needs an OpenAI key. Or download a model below."
     }
 }
