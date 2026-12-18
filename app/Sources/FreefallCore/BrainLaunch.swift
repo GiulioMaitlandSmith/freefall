@@ -40,6 +40,9 @@ public enum BrainLaunch {
         return requested
     }
 
+    /// The Google AI plan through the user's own Antigravity CLI (src/freefall/providers/antigravity.py).
+    public static let geminiPlanName = "Gemini plan"
+
     public static let providers: [Provider] = [
         Provider(name: "OpenRouter", vendor: "openrouter", keyAccount: "OPENROUTER_API_KEY",
                  defaultModel: "anthropic/claude-haiku-5.5", keyHint: "One key for many models: openrouter.ai/keys"),
@@ -55,6 +58,8 @@ public enum BrainLaunch {
                  defaultModel: "qwen3-vl:4b-instruct", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
+        Provider(name: geminiPlanName, vendor: "antigravity", keyAccount: nil,
+                 defaultModel: "default", keyHint: "Uses your own Antigravity CLI (run agy once), no API key. Text only: no screenshots"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]
