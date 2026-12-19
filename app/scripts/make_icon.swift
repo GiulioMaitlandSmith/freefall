@@ -75,10 +75,10 @@ func drawIcon(size px: Int) -> NSBitmapImageRep {
         options: []
     )
 
-    // Soft magenta canopy ambient glow behind the Drop.
+    // Soft warm canopy ambient glow behind the Drop.
     let glowGrad = CGGradient(
         colorsSpace: cs,
-        colors: [color(0xE0459B, alpha: 0.34), color(0xE0459B, alpha: 0.10), color(0xE0459B, alpha: 0.0)] as CFArray,
+        colors: [color(0xFF6233, alpha: 0.34), color(0xFF6233, alpha: 0.10), color(0xFF6233, alpha: 0.0)] as CFArray,
         locations: [0.0, 0.45, 1.0]
     )!
     let glowCenter = CGPoint(x: box.midX + box.width * 0.04, y: box.midY + box.height * 0.06)
@@ -119,9 +119,9 @@ func drawIcon(size px: Int) -> NSBitmapImageRep {
 
     // Drop shadow under the Drop mark.
     ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.02), blur: s * 0.045, color: color(0xB8236F, alpha: 0.42))
+    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.02), blur: s * 0.045, color: color(0xFF4514, alpha: 0.42))
     ctx.addPath(dropPath)
-    ctx.setFillColor(color(0xE0459B))
+    ctx.setFillColor(color(0xFF6233))
     ctx.fillPath()
     ctx.restoreGState()
 
@@ -131,7 +131,7 @@ func drawIcon(size px: Int) -> NSBitmapImageRep {
     ctx.clip()
     let dropGrad = CGGradient(
         colorsSpace: cs,
-        colors: [color(0xF27DB6), color(0xE0459B), color(0xB8236F)] as CFArray,
+        colors: [color(0xFF9666), color(0xFF6233), color(0xDF4216)] as CFArray,
         locations: [0.0, 0.52, 1.0]
     )!
     ctx.drawLinearGradient(
