@@ -104,6 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.runOnboarding = { [weak self] in self?.rerunOnboarding() }
         state.shortcutsChanged = { [weak self] in self?.registerShortcuts() }
         registerShortcuts()
+        state.syncWake()  // Hey Freefall listens again if it was on when Freefall quit
         state.recordStatus()  // what `freefall-client doctor` reports for this app, not for a terminal
         // Look for a signed-in Codex CLI up front, so a user on the Demo model
         // or without a key is offered the ChatGPT plan without opening Settings.

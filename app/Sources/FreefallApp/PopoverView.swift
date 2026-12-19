@@ -246,9 +246,26 @@ struct PopoverView: View {
         }
     }
 
+    /// Hey Freefall: say the wake phrase, then the request. Off = the mic is closed.
+    var wakeToggle: some View {
+        HStack(spacing: 8) {
+            Circle().fill(state.wakeWordOn ? P.canopy : P.ink3).frame(width: 6, height: 6)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Hey Freefall").font(T.label).foregroundStyle(P.ink)
+                Text(state.wakeWordOn ? "Listening for \u{201C}Hey Freefall\u{201D} on this Mac" : "Off: the microphone is closed")
+                    .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
+            }
+            Spacer()
+            Toggle("", isOn: $state.wakeWordOn)
+                .toggleStyle(.switch).controlSize(.small).labelsHidden()
+                .accessibilityLabel("Hey Freefall")
+        }
+    }
+
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
-            liveToggle.padding(.bottom, 3)
+            liveToggle
+            wakeToggle.padding(.bottom, 3)
             ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."

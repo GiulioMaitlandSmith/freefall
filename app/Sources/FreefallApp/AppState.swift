@@ -334,8 +334,13 @@ final class AppState: ObservableObject {
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
-    @Published var listening = false
-    @Published var live = false
+    @Published var listening = false { didSet { syncWake() } }
+    @Published var live = false { didSet { syncWake() } }
+    /// "Hey Freefall": Apple's on-device speech listens for the wake phrase
+    /// (paused while push to talk or Live has the mic). Off, the mic is closed.
+    @Published var wakeWordOn: Bool { didSet { defaults.set(wakeWordOn, forKey: "wakeWordOn"); syncWake() } }
+    let wake = WakeListener()
+    private var wakeStarting = false
     @Published var liveDetail: String?
     /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
     @Published var speechModel: String {
@@ -514,6 +519,7 @@ final class AppState: ObservableObject {
         voiceLanguage = d.string(forKey: "voiceLanguage") ?? ""
         // Answers are written on screen; speaking them is opt-in (off until turned on).
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? false
+        wakeWordOn = d.bool(forKey: "wakeWordOn")  // off until turned on
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
@@ -1373,6 +1379,59 @@ final class AppState: ObservableObject {
         listening = false
         session?.endAudio()
         overlay.model.set(state: .thinking)
+    }
+
+    // MARK: - Hey Freefall
+
+    /// Starts or stops the wake listener to match the switch. Called at launch
+    /// and whenever the switch, push to talk or Live changes.
+    func syncWake() {
+        guard wakeWordOn, !listening, !live else { wake.stop(); return }
+        guard !wake.running, !wakeStarting else { return }
+        guard disclosureAccepted else { wakeWordOn = false; needsDisclosure = true; showDisclosure(); return }
+        if let problem = checkReadiness(for: .spoken) {
+            wakeWordOn = false
+            notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
+            return
+        }
+        wakeStarting = true
+        Task {
+            let allowed = await AppleOnDeviceSpeech().authorize()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.wakeStarting = false
+                guard self.wakeWordOn, !self.listening, !self.live else { return }
+                guard allowed else {
+                    self.wakeOff(CompanionNotice(short: "Speech Recognition is off",
+                        full: "Hey Freefall needs Speech Recognition. Turn Freefall on in System Settings > Privacy & Security > Speech Recognition."))
+                    return
+                }
+                self.wake.deviceID = self.chosenMicrophone
+                self.wake.onWake = { [weak self] in
+                    self?.session?.stopSpeaking()
+                    self?.overlay.model.set(state: .listening)
+                }
+                self.wake.onDone = { [weak self] text in
+                    guard let self else { return }
+                    if text.isEmpty { self.overlay.model.set(state: .idle); return }
+                    self.overlay.model.set(state: .thinking)
+                    self.ask(text)
+                }
+                do {
+                    try self.wake.start(locale: SpeechFallback.locale(voiceLanguage: self.voiceLanguage))
+                } catch WakeListener.StartError.notOnDevice {
+                    self.wakeOff(CompanionNotice(short: "Hey Freefall: language not on this Mac",
+                        full: "macOS cannot recognize this language on this Mac, and Hey Freefall never sends audio to Apple's servers. Pick another voice language in Settings, or download it in System Settings > Keyboard > Dictation."))
+                } catch {
+                    self.wakeOff(CompanionNotice(short: "Microphone unavailable", full: "Hey Freefall could not open the microphone: \(error.localizedDescription)"))
+                }
+            }
+        }
+    }
+
+    private func wakeOff(_ n: CompanionNotice) {
+        wakeWordOn = false
+        notify(n, state: .error)
     }
 
     // MARK: - Companion: microphone, answer, memory
