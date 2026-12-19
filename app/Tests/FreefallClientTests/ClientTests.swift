@@ -1009,7 +1009,7 @@ import Testing
         #expect(s(.error).0 == Theme.Palette.cutaway)
         #expect(s(.done, burst: 0) == (Theme.Palette.landed, 5, false))  // the flash starts thick
         #expect(s(.done, burst: 0.35).1 < 5 && s(.done, burst: 0.35).1 > 2)
-        #expect(s(.done, burst: 0.8) == (Theme.Palette.pointer, 2, false))  // then magenta again
+        #expect(s(.done, burst: 0.8) == (Theme.Palette.pointer, 2, false))  // then the brand colour again
         #expect(s(.idle, contrast: true).1 == 3 && s(.listening, mic: 1, contrast: true).1 == 6)
     }
 
