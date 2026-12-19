@@ -101,9 +101,8 @@ public enum Theme {
         public static let size: CGFloat = 28
         public static let tip = CGPoint(x: 3, y: 3)
         public static let tipToCenter = CGSize(width: 13, height: 13)
-        /// Where the companion rests: on the pointer's hotspot, drawn as an orange halo.
+        /// Where the companion rests: on the pointer's hotspot, drawn as an outline of the pointer.
         public static let restOffset = CGSize.zero
-        public static let haloSize: CGFloat = 26
         public static let breathPeriod: Double = 3.6
         public static func flightDuration(_ d: CGFloat) -> Double { min(max(Double(d) / 900, 0.55), 1.2) / speed.factor }
 
