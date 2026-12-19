@@ -216,7 +216,7 @@ private let doneFlash = 0.7  // the model clears burstStart after 0.7 s
 
 /// The companion resting on the user's pointer: a thin outline traced round
 /// their own cursor. The real cursor is drawn above the overlay, so only a
-/// rim `width` wide shows. Magenta at rest, red and moving with the voice
+/// rim `width` wide shows. Brand colour at rest, red and moving with the voice
 /// while listening, a light running round it while busy, a green flash when
 /// done. Place it with its centre at the pointer + `shape.hotSpotToCenter`.
 public struct CursorOutline: View {
